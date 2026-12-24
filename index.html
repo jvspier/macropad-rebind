@@ -549,9 +549,16 @@ const DIALECT_CAPS = {
      the right character, and lights its keys individually. So read and led
      are on. `tested` stays false because blanking and identity repair are
      still ch57x-1 shapes (emptyReports, 0xFC) that have never been sent to
-     one of these -- and 0xFC in particular is not worth guessing at. */
+     one of these -- and 0xFC in particular is not worth guessing at.
+
+     All 25 slots were then bound to 'a' upwards and pressed. Keys 1-16 typed
+     a-p reading across each row in turn, so the 4x4 grid below is drawn the
+     way the firmware numbers it, and the knob slots answered as 17-19, 20-22
+     and 23-25 for the three knobs from the top down, each in ccw, press, cw
+     order. The knob column is on the right of this unit, largest at the
+     bottom, so knob 1 is the top one and not the leftmost. */
   "ch57x-3": { write: true, read: true,  led: true,  rgb: true, maxKeys: 16, knobBase: 17, maxSteps: 18, delay: true,  tested: false,
-               confirmed: "identify, read-back, key bindings and per-key RGB lighting, on one 4x4 keypad" },
+               confirmed: "identify, read-back, all 25 key and knob slots, and per-key RGB lighting, on one 4x4 keypad" },
   // LCTECH's own format; see lcReports. One key combination per key, knob
   // slots from 101, no read-back, and no 0x03 in front of anything: the
   // vendor's configurator sends its type byte first. It also never sends the
@@ -2388,6 +2395,13 @@ function readCommand(keys, knobs, layerNumber) {
 async function readDeviceProfile(keys, knobs, verbose, withLighting) {
   const want = keys + 3 * knobs;
   const next = blankProfile();
+  // The slots below are the numbers the keypad itself used, so the profile has
+  // to say so. Leaving the blank default of 16 on a keypad that numbers knobs
+  // from 17 makes alignKnobBase "correct" a perfectly good read on the next
+  // connect: every slot from 16 up slides one along, key 16 becomes knob 1,
+  // and knob 3's last action lands on slot 26. Seen on a real 514c:8850, which
+  // ended up with nine knob slots bound one letter out.
+  next.knobBase = knobBase();
   for (let l = 0; l < N_LAYERS; l++) {
     if (verbose) log(`0xFA — reading layer ${l + 1} (read only).`, "w");
     const got = (await Promise.all([

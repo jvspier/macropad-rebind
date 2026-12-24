@@ -400,6 +400,48 @@ Standard unless it says otherwise.
 A model with fewer keys simply leaves the higher key slots unused; a 12-key unit
 never touches slots 13–15.
 
+Alternative B shifts all of this up by one, because it has a sixteenth key:
+
+    1..16     keys
+    17..25    knob actions, three per knob: ccw, press, cw
+    0xB0      the LED / global record
+
+### Which slot is which control, on a 4x4
+
+Measured, not inferred. Every slot on a `514c:8850` with 16 keys and 3 knobs was
+bound to a distinct character and then pressed, with the results read off the
+screen:
+
+| Slots | Control | Typed |
+|---|---|---|
+| 1–16 | the keys, left to right and then down | `a`–`p` |
+| 17, 18, 19 | knob 1 — ccw, press, cw | `q` `r` `s` |
+| 20, 21, 22 | knob 2 — ccw, press, cw | `t` `u` `v` |
+| 23, 24, 25 | knob 3 — ccw, press, cw | `1` `2` `3` |
+
+So the grid is numbered in reading order, and the knob slots run in the same
+`ccw, press, cw` order as ch57x-1. Both directions of travel are separately
+bindable, and so is the press, on all three knobs including the large one.
+
+On this unit the knobs are a vertical column down the right-hand side with the
+largest at the bottom, which makes **knob 1 the top knob, not the leftmost**.
+A layout report asking "is knob 1 the leftmost?" has no answer on a pad shaped
+like this one.
+
+> **A trap when reading these results off a screen.** The first run of this test
+> reported `w a x` where `w x y` was expected, which looks exactly like a
+> firmware quirk aiming a knob at slot 1. It was the text editor's word
+> completion turning `wxy` into `wax`. Bind knobs to digits, which no editor
+> completes into anything.
+
+### A byte in the key record that does not matter
+
+The vendor writes `01` at `[4]`, between the record type and the entry count.
+This tool writes `0` there. All 24 of the slots it wrote were then pressed and
+typed the right character anyway, so whatever `[4]` is for, the firmware does
+not need it. Worth knowing before anyone spends time on it: a capture that
+differs from this tool's output by that one byte is not evidence of a bug.
+
 ### Payloads
 
 **Keyboard** — `[9]` is the step count, then `(modifiers, keycode)` pairs from

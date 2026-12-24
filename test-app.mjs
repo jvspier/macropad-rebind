@@ -900,6 +900,29 @@ console.log("\nthe saved-colour slots are scratch space and must stay that way")
   app.setRgbSlot(0, app.RGB_SLOT_DEFAULTS[0]);
 }
 
+console.log("\n  a read keeps the keypad's own knob numbering");
+{
+  /* A profile read off the device is keyed by the slot numbers the device
+     itself used. Saying it is in some other numbering makes alignKnobBase
+     "correct" it on the next connect, which slides every slot from the old
+     base upwards: on a 4x4 that turns key 16 into knob 1 and pushes knob 3's
+     last action off the end of the keypad. Measured on a real 514c:8850,
+     where it rewrote nine knob slots one letter out. */
+  current = pad44; app.disconnected();
+  await app.connect(false);
+  await app.readAll();
+  eq("the profile is stamped with the keypad's base", app.profile().knobBase, 17);
+  const before = JSON.stringify(app.profile().layers[0].bindings);
+
+  app.disconnected();
+  await app.connect(false);
+  const after = app.profile().layers[0].bindings;
+  ok("reconnecting moves nothing", JSON.stringify(after) === before);
+  ok("  key 16 is still a key", !!after[16]);
+  eq("  knob 3's last action still sits at slot 25", !!after[25], true);
+  eq("  and nothing was pushed past the last slot", after[26], undefined);
+}
+
 const allLog = logText();
 ok("nothing anywhere logged a ReferenceError", !/is not defined/i.test(allLog));
 ok("nothing anywhere logged a TypeError",      !/undefined is not|cannot read/i.test(allLog));

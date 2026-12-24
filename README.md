@@ -130,7 +130,7 @@ marked confirmed, or corrected.
 | 16 | 0 | 4×4 | — |
 | 16 | 1 | 4×4 | — |
 | 16 | 2 | 4×4 | — |
-| 16 | 3 | 4×4 | yes — 514c:8850, 4×4 with 3 knobs; bindings, read-back and per-key RGB all confirmed |
+| 16 | 3 | 4×4 | yes — 514c:8850, 4×4 with 3 knobs; all 25 key and knob slots pressed and confirmed, plus read-back and per-key RGB |
 
 4 of 24 confirmed so far. A wrong grid is a one-line fix, and the
 tests catch it immediately.
