@@ -272,8 +272,18 @@ works with any mode.
 
 **Per-key RGB** — on the 4×4 pads (`514c:8850` with 16 keys), each key gets its
 own 24-bit colour from an on-screen grid, and the editor reads the pad's current
-colours back. Confirmed on hardware; see
+colours back. Eight scratch colours sit under the picker so the same green or
+black can be reused across keys without hunting for it twice; they last for the
+browser session and are not saved anywhere. Confirmed on hardware; see
 [docs/PROTOCOL.md](docs/PROTOCOL.md#per-key-rgb-alternative-b).
+
+> **If the colours do not change on the keypad**, two things to check, in order.
+> The pad shows one layer at a time and picks which with the button on its edge,
+> so make sure you are looking at the layer you edited — "Set all 3 layers" takes
+> that out of the equation. If that is not it, unplug the keypad and plug it back
+> in: this hardware sometimes stops redrawing until it loses power, while still
+> storing and reporting every colour correctly.
+> [The details](docs/PROTOCOL.md#the-pad-stops-redrawing-and-only-a-power-cycle-fixes-it).
 
 On the older pads colour is global. The firmware there does drive keys
 individually — that is how the wave and press effects work — but [nothing in that

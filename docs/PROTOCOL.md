@@ -714,6 +714,46 @@ reports `00 00 00`, confirmed by reading straight back. So this app still sends
 them, because the captured format has them and a pad that does use them should
 get them, but offers no control for a colour that provably does nothing.
 
+### The pad stops redrawing, and only a power cycle fixes it
+
+Measured repeatedly on the 514c:8850, with a webcam pointed at the keypad
+so the display itself was the evidence rather than a read-back.
+
+After a while the pad stops repainting. Writes are still acknowledged, the
+records still store, `0xFA B0` still reads them back exactly as written, key
+bindings still work — and the keys keep showing whatever they were showing.
+Pressing the pad's own layer button does not help: with three layers holding
+three different stored colours, the display did not change for any of them.
+So it is not reading from storage at all in this state.
+
+Nothing sent over USB brings it back. Tried and failed, each verified by
+camera: a plain write, a key-record preamble first, 64-byte reports instead
+of 65, `0xFB` first, a `0xFA B0` read first, the vendor's pattern of mode `0`
+on the non-edited layers, a doubled commit, and the all-zero wake-up report.
+Only unplugging it works, which suggests the LED controller needs its power
+cycled rather than its state rewritten.
+
+What it is **not**, each ruled out by experiment:
+
+- Not read-related. 25 consecutive writes all repainted, including ten with
+  a `0xFA B0` read before each.
+- Not the report length. 64- and 65-byte framing both repaint.
+- Not the key-record preamble. Writes with and without it both repaint.
+- Not the mode byte. Mode `1` on all three layers repaints fine.
+- Not a USB re-enumeration. The device number is unchanged across a wedge.
+- Not something the host sends. A `usbmon` capture of the browser connecting
+  and writing shows only interrupt-OUT transfers, no control transfers, every
+  one completing with status `0` — byte for byte what a working write sends.
+
+A trigger has not been found. It survived 25 writes in one run and died after
+a handful in another. Treat it as a firmware fault in this hardware.
+
+**The practical consequence for anyone writing a tool: a write being
+acknowledged tells you nothing about whether the keypad lit up.** Neither does
+reading the record back — it will match perfectly while the keys sit there
+unchanged. Those two checks are the obvious ones and both are blind to this.
+The only honest verification is to look at the keypad.
+
 ### What is still unknown
 
 - Whether `0xFC` means anything to this pad. Not sent, and not worth guessing at.

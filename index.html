@@ -368,7 +368,16 @@ dialog h3{font-family:var(--disp);font-size:1.05rem;margin:0;letter-spacing:-.01
               <label for="rgbPick">Picker</label>
               <input type="color" id="rgbPick" value="#4a86ff">
             </div>
-            <button type="button" id="btnRgbAll" style="flex:0 1 auto">Set every key to this</button>
+            <button type="button" id="btnRgbAll" style="flex:0 1 auto">Set this layer's keys</button>
+            <button type="button" id="btnRgbAllLayers" style="flex:0 1 auto">Set all 3 layers</button>
+          </div>
+          <div class="field">
+            <div class="row" style="align-items:center;gap:.5rem">
+              <span class="legend" style="flex:1 1 auto">Saved colours — click one to paint the selected key</span>
+              <button type="button" id="btnRgbStore" style="flex:0 0 auto" aria-pressed="false">Store</button>
+            </div>
+            <div class="swatches" id="rgbSlots"></div>
+            <p class="hint" id="rgbSlotHint"></p>
           </div>
           <p class="hint" id="rgbHint"></p>
         </div>
@@ -773,6 +782,43 @@ function decodeRgbRecord(d) {
     keys.push(rgbHex(d[2 + 3 * i], d[3 + 3 * i], d[4 + 3 * i]));
   const k = 2 + 3 * RGB_KEYS;
   return { mode: d[1], keys, knobs: rgbHex(d[k], d[k + 1], d[k + 2]) };
+}
+
+/** The eight scratch colours. Click paints the selected key; click while
+    storing (or with Shift held) overwrites the slot with the picker. */
+function renderRgbSlots() {
+  const box = $("rgbSlots");
+  box.textContent = "";
+  rgbSlots.forEach((c, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "swatch";
+    b.style.background = c;
+    // A black slot on a dark panel is otherwise an invisible button.
+    b.style.borderColor = rgbStoring ? "var(--led)" : "#5a646f";
+    b.title = rgbStoring ? `Overwrite slot ${i + 1} with ${$("rgbPick").value}`
+                         : `${c} — click to paint key ${rgbSel + 1}, Shift-click to overwrite`;
+    b.setAttribute("aria-label",
+      rgbStoring ? `Overwrite saved colour ${i + 1}` : `Saved colour ${i + 1}, ${c}`);
+    b.onclick = e => {
+      if (rgbStoring || e.shiftKey) {
+        rgbSlots[i] = $("rgbPick").value;
+        rgbStoring = false;
+      } else {
+        const rgb = curLayer().rgb;
+        if (rgbSel < rgb.keys.length) rgb.keys[rgbSel] = c;
+        saveProfile();
+      }
+      renderRgb();
+    };
+    box.append(b);
+  });
+  $("btnRgbStore").setAttribute("aria-pressed", rgbStoring ? "true" : "false");
+  $("btnRgbStore").textContent = rgbStoring ? "Pick a slot…" : "Store";
+  $("rgbSlotHint").textContent = rgbStoring
+    ? `Click a slot to overwrite it with ${$("rgbPick").value}.`
+    : `Shift-click a slot, or press Store, to replace it with the picker's colour. ` +
+      `These last until you close the page — they are not saved anywhere.`;
 }
 
 /** Black or white, whichever can be read on this background. The weights
@@ -2207,12 +2253,29 @@ async function applyLed() {
   const btn = $("btnApplyLed");
   btn.disabled = true;
   try {
-    for (const r of lightingReports(profile)) await send(r);
+    const reports = lightingReports(profile);
+    for (const r of reports) await send(r);
+    // Claiming success having sent nothing is worse than saying nothing: it
+    // sends someone looking at their keypad for a change that was never asked
+    // for. lightingReports returns [] whenever the format has no lighting.
+    if (!reports.length) {
+      log(`Nothing was sent — this keypad's command format has no lighting command.`, "w");
+      return;
+    }
     // A per-key format gets all three layers at once, on purpose; saying
     // "layer 1" there would be a lie and would hide the reason it works.
+    // "Applied" is a claim this tool cannot support. A keypad acknowledges
+    // the write long before it redraws, and on at least one unit it
+    // acknowledges, stores, reads back correctly and never redraws at all.
+    // Saying "sent" is the most that is true.
     log(effCaps().rgb
-      ? `Lighting applied to all ${N_LAYERS} layers.`
-      : `Backlight applied to layer ${layer + 1}.`, "g");
+      ? `Lighting sent to all ${N_LAYERS} layers (${reports.length} reports), and stored.`
+      : `Backlight sent to layer ${layer + 1}.`, "g");
+    if (effCaps().rgb)
+      log(`If the keys did not change: the keypad shows one layer at a time and ` +
+          `picks which with the button on its edge, so check that layer's colours. ` +
+          `If they still do not change, unplug the keypad and plug it back in — ` +
+          `this hardware sometimes stops redrawing until it loses power.`, "w");
   } catch (err) {
     log("Lighting failed: " + err.message, "e");
   } finally {
@@ -2592,6 +2655,21 @@ function renderKnobs() {
    is the normal case, and tying the two together made the grid jump about. */
 let rgbSel = 0;
 
+/* Eight colours to hand, so matching two keys does not mean hitting the
+   same pixel in the colour picker twice. Black and a saturated green are
+   the ones that are fiddly to pick and the ones people actually reuse.
+
+   Deliberately NOT saved. These live for the life of the page and nothing
+   else: no localStorage, no cookie, no export. They are scratch space, and
+   persisting scratch space means it is wrong later and nobody knows why. */
+const RGB_SLOT_DEFAULTS = [
+  "#ff0000", "#00ff00", "#0000ff",     // red, green, blue
+  "#00ffff", "#ff00ff", "#ffff00",     // cyan, magenta, yellow
+  "#ffffff", "#000000",                // white, black
+];
+let rgbSlots = [...RGB_SLOT_DEFAULTS];
+let rgbStoring = false;        // next slot click overwrites instead of paints
+
 /* The mode <select> is shared between the two lighting editors, so its
    markup is the one copy of the one-colour mode list. Kept verbatim rather
    than rebuilt, so the names and values stay where a reader expects them. */
@@ -2686,7 +2764,11 @@ function renderRgb() {
     b.onclick = () => { rgbSel = i; renderLed(); };
     g.append(b);
   }
-  $("rgbPick").value = rgb.keys[rgbSel] || "#000000";
+  // Not while storing: entering store mode re-renders, and resetting the
+  // picker to the selected key's colour there would mean the slot always
+  // captured that key rather than the colour actually in the picker.
+  if (!rgbStoring) $("rgbPick").value = rgb.keys[rgbSel] || "#000000";
+  renderRgbSlots();
 
   $("btnApplyLed").disabled = !device || !verified || !effCaps().led;
   $("clearLayerName").textContent = `layer ${layer + 1}`;
@@ -3204,6 +3286,17 @@ $("rgbPick").oninput = e => {
 $("btnRgbAll").onclick = () => {
   const rgb = curLayer().rgb;
   rgb.keys = rgb.keys.map(() => $("rgbPick").value);
+  saveProfile();
+  renderRgb();
+};
+/* The keypad picks which layer it displays, with a button on its edge, and
+   will not tell the host which one that is. So painting only the layer on
+   screen can look like a total failure when the write in fact worked
+   perfectly -- the pad is simply showing one of the other two. */
+$("btnRgbStore").onclick = () => { rgbStoring = !rgbStoring; renderRgb(); };
+$("btnRgbAllLayers").onclick = () => {
+  const c = $("rgbPick").value;
+  for (const l of profile.layers) l.rgb.keys = l.rgb.keys.map(() => c);
   saveProfile();
   renderRgb();
 };

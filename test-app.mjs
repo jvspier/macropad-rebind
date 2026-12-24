@@ -241,7 +241,9 @@ const app = new Function(
            "setForced: d => { forcedDialect = d; }, setLayout, " +
            "profile: () => profile, setProfile: p => { profile = p; }, " +
            "layoutOf: () => layout, dialectOf: () => dialect, " +
-           "effCaps, applyLed, lightingReports, rgbSelOf: () => rgbSel, $ };"
+           "effCaps, applyLed, lightingReports, rgbSelOf: () => rgbSel, " +
+           "RGB_SLOT_DEFAULTS, rgbSlotsOf: () => rgbSlots, " +
+           "setRgbSlot: (i, c) => { rgbSlots[i] = c; }, saveProfile, $ };"
 )(document, navigator, windowStub, ls, Option, () => true, () => {}, class {}, { createObjectURL: () => "", revokeObjectURL() {} });
 
 console.log("\nscript loads and renders without throwing");
@@ -866,6 +868,36 @@ console.log("\n  a 4x4 that will not identify itself gets nothing it cannot be s
   eq("writing is still offered", app.$("btnWrite").disabled, false);
   current = device; app.disconnected();
   eq("unplugging clears the narrowing", app.effCaps().read, true);
+}
+
+console.log("\nthe saved-colour slots are scratch space and must stay that way");
+{
+  // Eight colours to hand so matching two keys does not mean hitting the same
+  // pixel in the picker twice. Asked for explicitly, including that they are
+  // not to persist -- so that is what is pinned here, not just the defaults.
+  eq("eight slots", app.RGB_SLOT_DEFAULTS.length, 8);
+  eq("  red, green, blue first",
+     app.RGB_SLOT_DEFAULTS.slice(0, 3).join(","), "#ff0000,#00ff00,#0000ff");
+  eq("  then cyan, magenta, yellow",
+     app.RGB_SLOT_DEFAULTS.slice(3, 6).join(","), "#00ffff,#ff00ff,#ffff00");
+  eq("  then white and black",
+     app.RGB_SLOT_DEFAULTS.slice(6).join(","), "#ffffff,#000000");
+  eq("  all are valid colours",
+     app.RGB_SLOT_DEFAULTS.every(c => /^#[0-9a-f]{6}$/.test(c)), true);
+  eq("  and all distinct", new Set(app.RGB_SLOT_DEFAULTS).size, 8);
+
+  // The live slots start from the defaults but are a copy: overwriting one
+  // must not quietly edit the constant the next page load reads from.
+  app.setRgbSlot(0, "#123456");
+  eq("a slot can be overwritten", app.rgbSlotsOf()[0], "#123456");
+  eq("  without touching the defaults", app.RGB_SLOT_DEFAULTS[0], "#ff0000");
+
+  // The whole point: they live for the page and nowhere else.
+  app.saveProfile();
+  const saved = JSON.stringify([...store.entries()]);
+  ok("nothing about them reaches storage", !/123456/.test(saved));
+  ok("  not even the default list",      !/ff0000.*00ff00.*0000ff/.test(saved));
+  app.setRgbSlot(0, app.RGB_SLOT_DEFAULTS[0]);
 }
 
 const allLog = logText();
