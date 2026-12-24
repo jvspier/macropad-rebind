@@ -72,7 +72,8 @@ a report is enough to get it added.
 > | `1189:8840`, `1189:8842`, `1189:8850`, `1189:8851`, `514c:8851` | Everything works. This is the format the tool was built and tested against. |
 > | `1189:8890` | Writing works in principle, but is untested and sources disagree about this model — try both formats. No backlight control, and the tool cannot read the keypad back. |
 > | `514c:8850`, 12 keys and 4 knobs | Everything works: reading, writing and backlight, confirmed on hardware. The id is listed under another format, but this keypad answers the identify command like a Standard one, so the tool switches to Standard when it connects. |
-> | `514c:8850`, anything else | Writing works in principle, but is untested. No backlight control, and no read-back. Only applies to a keypad that does not answer the identify command. |
+> | `514c:8850`, 16 keys and 3 knobs (the 4×4 grids) | Everything works: reading, writing and **per-key RGB**, confirmed on hardware. This keypad lights each key its own colour, which is a different command from the one the other pads use, so the Backlight panel shows a colour grid instead of a palette. |
+> | `514c:8850`, anything else | Writing works in principle, but is untested. A keypad that does not answer the identify command also gets read-back and lighting switched off, because both are confirmed on one keypad of this format and a silent one is not behaving like it. |
 >
 > "Untested" means the code was written from other people's research and has
 > never been tried on real hardware. It will tell you so when you connect.
@@ -83,7 +84,7 @@ keypad*, *12 key macro keyboard with 2 knobs*, *15 key shortcut pad*, *mini
 gaming keypad*, *one-handed keyboard*, *Photoshop shortcut pad*, *streaming
 keypad*, *volume knob keypad*.
 
-**All 22 layouts are supported**, from 2 keys up to 15 keys and 3 knobs — see
+**All 24 layouts are supported**, from 2 keys up to 16 keys and 3 knobs — see
 [Verified models](#verified-models) below. The layout is read from the keypad
 itself; if the on-screen grid doesn't match your hardware, pick the right model
 from the dropdown.
@@ -129,9 +130,9 @@ marked confirmed, or corrected.
 | 16 | 0 | 4×4 | — |
 | 16 | 1 | 4×4 | — |
 | 16 | 2 | 4×4 | — |
-| 16 | 3 | 4×4 | — |
+| 16 | 3 | 4×4 | yes — 514c:8850, 4×4 with 3 knobs; bindings, read-back and per-key RGB all confirmed |
 
-1 of 22 confirmed so far. A wrong grid is a one-line fix, and the
+4 of 24 confirmed so far. A wrong grid is a one-line fix, and the
 tests catch it immediately.
 
 ---
@@ -269,11 +270,18 @@ right.
 orange, yellow, green, cyan, blue, purple or white, set per layer. Any colour
 works with any mode.
 
-Colour is global. The firmware does drive keys individually — that is how the wave
-and press effects work — but [nothing in the protocol lets the host choose
-which](docs/PROTOCOL.md#per-key-colour-not-found). Seven mechanisms were tried and
-ruled out, and the doc explains why a pad can still briefly show two colours at
-once.
+**Per-key RGB** — on the 4×4 pads (`514c:8850` with 16 keys), each key gets its
+own 24-bit colour from an on-screen grid, and the editor reads the pad's current
+colours back. Confirmed on hardware; see
+[docs/PROTOCOL.md](docs/PROTOCOL.md#per-key-rgb-alternative-b).
+
+On the older pads colour is global. The firmware there does drive keys
+individually — that is how the wave and press effects work — but [nothing in that
+protocol lets the host choose which](docs/PROTOCOL.md#per-key-colour-not-found).
+Seven mechanisms were tried and ruled out, and the doc explains why such a pad can
+still briefly show two colours at once. That finding holds for the hardware it was
+made on and does not generalise: the 4×4 pads use a different lighting command
+entirely.
 
 ---
 
@@ -370,8 +378,8 @@ python3 linux/probe.py
 ## Tests
 
 ```bash
-node test-protocol.mjs     # 283 assertions — building and decoding messages
-node test-app.mjs          #  23 assertions — the device layer, end to end
+node test-protocol.mjs     # 446 assertions — building and decoding messages
+node test-app.mjs          # 184 assertions — the device layer, end to end
 ```
 
 No dependencies. Both extract from `index.html` itself, so they always check the
@@ -408,10 +416,12 @@ This project owes a great deal to
 - **The ch57x-1 byte layout**, cross-checked against its unit-test vectors, which
   were themselves verified against real USB captures. This project's tests assert
   against those same vectors.
-- **The ch57x-3 dialect** (`514c:8850`), ported from its `k8850_4x4.rs`. Untested
-  here, apart from one 12-key, 4-knob unit with that id that turned out to speak
-  the Standard format instead; that implementation is the only public description
-  of the protocol.
+- **The ch57x-3 dialect** (`514c:8850`), ported from its `k8850_4x4.rs`, which
+  was the only public description of the protocol. Since confirmed on a 4×4 unit
+  with three knobs: bindings, read-back and lighting all work. The read-back and
+  the per-key RGB lighting are not from there — they were worked out here, from
+  the vendor software and a USB capture, and are written up in
+  [docs/PROTOCOL.md](docs/PROTOCOL.md#per-key-rgb-alternative-b).
 - **The vendor/product to dialect mapping**, from its `SUPPORTED_DEVICES` table —
   including the detail that `1189:8850` and `514c:8850` differ despite sharing a
   product id.

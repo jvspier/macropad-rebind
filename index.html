@@ -234,6 +234,18 @@ textarea{font-family:var(--mono);font-size:.78rem;resize:vertical;line-height:1.
 }
 .unsupported h2{font-family:var(--disp);margin:0 0 .5rem;font-size:1.05rem;color:var(--led)}
 .hidden{display:none !important}
+.rgbgrid{display:grid;gap:.3rem;width:min(100%,260px)}
+.rgbcell{
+  aspect-ratio:1;border:1px solid var(--line);border-radius:7px;cursor:pointer;
+  padding:0;position:relative;font:inherit;
+}
+.rgbcell:hover{border-color:#5a646f}
+.rgbcell.sel{box-shadow:0 0 0 2px var(--ink);border-color:var(--ink)}
+.rgbcell .kn{
+  position:absolute;inset:auto .18rem .1rem auto;font-family:var(--mono);
+  font-size:.55rem;opacity:.65;pointer-events:none;
+}
+.rgbknobs{display:flex;gap:.3rem;align-items:center}
 button.danger{background:var(--led-soft);border-color:var(--led-dim);color:var(--led);font-weight:600}
 button.danger:hover:not(:disabled){background:var(--led);border-color:var(--led);color:#fff}
 button.wide{width:100%;padding:.6rem .8rem}
@@ -345,10 +357,26 @@ dialog h3{font-family:var(--disp);font-size:1.05rem;margin:0;letter-spacing:-.01
           <span class="legend">Colour</span>
           <div class="swatches" id="ledColors"></div>
         </div>
+
+        <div class="stack hidden" id="rgbPanel" style="gap:.9rem">
+          <div class="field">
+            <span class="legend">Colour, key by key</span>
+            <div class="rgbgrid" id="rgbGrid"></div>
+          </div>
+          <div class="row">
+            <div class="field" style="flex:0 0 auto;min-width:0">
+              <label for="rgbPick">Picker</label>
+              <input type="color" id="rgbPick" value="#4a86ff">
+            </div>
+            <button type="button" id="btnRgbAll" style="flex:0 1 auto">Set every key to this</button>
+          </div>
+          <p class="hint" id="rgbHint"></p>
+        </div>
+
         <p class="hint" id="ledCode"></p>
 
         <button id="btnApplyLed" class="wide" disabled>Apply lighting now</button>
-        <p class="hint">Sends this layer's backlight record straight away, without a full write.</p>
+        <p class="hint" id="applyLedHint">Sends this layer's backlight record straight away, without a full write.</p>
       </div>
     </section>
 
@@ -492,9 +520,11 @@ const DIALECT_LABEL = {
 };
 const dialectName = d => DIALECT_LABEL[d] || d;
 
-/* What each dialect can do. ch57x-3 has no known LED command and no known read
-   command, so lighting, read-back, write verification, blanking and identity
-   repair are all unavailable there — it can only be written to, blind. */
+/* What each dialect can do.
+
+   `rgb` means per-key 24-bit colour rather than the one-colour-and-a-mode
+   backlight of ch57x-1: a different command, a different editor, and not
+   something a pad can be asked about, so it rides on the dialect. */
 const DIALECT_CAPS = {
   "ch57x-1": { write: true, read: true,  led: true,  maxKeys: 15, knobBase: 16, maxSteps: 18, delay: true,  tested: true  },
   // Key bindings confirmed on a 6-key 1189:8890 by @wtown42 (issue #4). Knobs,
@@ -505,7 +535,14 @@ const DIALECT_CAPS = {
   // keycode *and* one per modifier, capped at CH3_MAX_ENTRIES, so a macro using
   // modifiers runs out sooner. Pre-flight catches that and names the key, which
   // is more useful than pretending a single number covers both cases.
-  "ch57x-3": { write: true, read: false, led: false, maxKeys: 16, knobBase: 17, maxSteps: 18, delay: true,  tested: false },
+  /* Verified on a 514c:8850 (16 keys, 3 knobs) in December 2025: it answers
+     0xFB, streams its records for 0xFA, stores key bindings that then type
+     the right character, and lights its keys individually. So read and led
+     are on. `tested` stays false because blanking and identity repair are
+     still ch57x-1 shapes (emptyReports, 0xFC) that have never been sent to
+     one of these -- and 0xFC in particular is not worth guessing at. */
+  "ch57x-3": { write: true, read: true,  led: true,  rgb: true, maxKeys: 16, knobBase: 17, maxSteps: 18, delay: true,  tested: false,
+               confirmed: "identify, read-back, key bindings and per-key RGB lighting, on one 4x4 keypad" },
   // LCTECH's own format; see lcReports. One key combination per key, knob
   // slots from 101, no read-back, and no 0x03 in front of anything: the
   // vendor's configurator sends its type byte first. It also never sends the
@@ -654,6 +691,104 @@ const LED_COLORS = [
 const LED_MODE_CODE = { off:0, backlight:1, shock:2, shock2:3, press:4 };
 
 /* ------------------------------------------------------------------
+   Per-key RGB, for the formats whose caps say `rgb`.
+
+   Captured from the vendor configurator with usbmon while it repainted a
+   514c:8850 live, then reproduced byte for byte:
+
+     03 FE B0 <layer 0-2> <mode>  then one RGB triplet per key, in slot
+                                  order, then one per knob
+     03 FD FE FF                  commit, once, after the last layer
+
+   and read back with
+
+     03 FA B0 <layer 0-2>    ->   03 FA <mode> then the same triplets
+
+   Three things about this are worth knowing before touching it.
+
+   The colour is plain 24-bit RGB. The vendor binary is full of
+   "LED_color_1".."LED_color_56" strings and masks colour nibbles, which
+   reads like a palette index and is not: those are its own swatch list.
+
+   The layer byte here is 0-based. The layer byte in a *key* record is
+   1-based. Both were checked; they really do differ.
+
+   The mode byte has to be non-zero on every layer, not just the one being
+   edited. Mode 0 is off, and the host has no way to ask which layer the
+   pad is currently showing -- the layer button is on the keypad. Writing
+   the real mode to the target layer and 0 to the others, which is what
+   the vendor does because it tracks the layer itself, leaves the pad dark
+   whenever it happens to be showing one of the others. That one byte
+   accounts for a long run of writes that stored and read back perfectly
+   while nothing lit up. So all three layers are always written together.
+   ------------------------------------------------------------------ */
+const RGB_KEYS  = 16;   // triplets the record carries for keys
+/* The record carries three more triplets after the keys, where the vendor
+   software puts a knob colour. On the one keypad this has been checked on
+   they are write-only in the worst sense: it accepts them, stores zeros,
+   and reads zeros back, whatever is sent. So they are still sent -- the
+   captured format has them and a pad that does use them should get them --
+   but there is no control for a colour that provably does nothing, and the
+   editor says so rather than leaving someone to discover it. */
+const RGB_KNOBS = 3;
+const RGB_MODE_STEADY = 1;
+const RGB_DEFAULT = "#4a86ff";
+/* Modes 2-5 are built-in animations that ignore the per-key colours. The
+   vendor software does not name them either -- its own UI says "LED Mode"
+   six times and its binary has LED_Mode_0..LED_Mode_5 -- so neither do we,
+   rather than invent names for effects nobody has catalogued. */
+const RGB_MODES = [
+  [0, "Off"],
+  [1, "Per-key colour — steady"],
+  [2, "Built-in effect 2"],
+  [3, "Built-in effect 3"],
+  [4, "Built-in effect 4"],
+  [5, "Built-in effect 5"],
+];
+
+/** "#rrggbb" (or "rrggbb") to the three bytes the record wants. */
+function rgbBytes(c) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(c ?? "").trim());
+  const n = m ? parseInt(m[1], 16) : 0;
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+/** ... and back, in the form an <input type="color"> will accept. */
+const rgbHex = (r, g, b) =>
+  "#" + [r, g, b].map(v => (v & 0xff).toString(16).padStart(2, "0")).join("");
+
+/** This layer's colours as one 0xFE record. No commit: the caller sends a
+    single commit after the last layer, which is what the vendor does. */
+function rgbRecord(layerIdx, rgb) {
+  const m = [CMD_WRITE, LED_SLOT, layerIdx, (rgb?.mode ?? RGB_MODE_STEADY) & 0xff];
+  for (let i = 0; i < RGB_KEYS; i++)  m.push(...rgbBytes(rgb?.keys?.[i] || "#000000"));
+  for (let i = 0; i < RGB_KNOBS; i++) m.push(...rgbBytes(rgb?.knobs || "#000000"));
+  return msg(m);
+}
+
+/** The 0xFA reply to a lighting read. */
+function decodeRgbRecord(d) {
+  const keys = [];
+  for (let i = 0; i < RGB_KEYS; i++)
+    keys.push(rgbHex(d[2 + 3 * i], d[3 + 3 * i], d[4 + 3 * i]));
+  const k = 2 + 3 * RGB_KEYS;
+  return { mode: d[1], keys, knobs: rgbHex(d[k], d[k + 1], d[k + 2]) };
+}
+
+/** Black or white, whichever can be read on this background. The weights
+    are the usual sRGB luminance ones; the 0.55 threshold is where a mid
+    grey stops favouring black. */
+function readableOn(c) {
+  const [r, g, b] = rgbBytes(c);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55 ? "#000" : "#fff";
+}
+
+/** A fresh per-key colour set. */
+const blankRgb = () => ({ mode: RGB_MODE_STEADY,
+                          keys: Array.from({ length: RGB_KEYS }, () => RGB_DEFAULT),
+                          knobs: "#000000" });
+
+/* ------------------------------------------------------------------
    Device variant, command 0xFC.  NOT wired to any control — read this
    before you change that.
 
@@ -689,7 +824,24 @@ const KNOB_GLYPH   = { ccw:"↺", press:"●", cw:"↻" };
    while the editor's limits ignore it is how you get a write that throws
    halfway through, with some slots already changed on the device. */
 const effDialect = () => forcedDialect || dialect;
-const effCaps    = () => DIALECT_CAPS[effDialect()] || DIALECT_CAPS[IMPLEMENTED_DIALECT];
+
+/* What this particular keypad turned out not to be able to do, as against
+   what its format can in general. Reading and lighting are confirmed for
+   Alternative B on exactly one keypad; a unit of that format which will not
+   even answer 0xFB is not that keypad, and offering it a Read button buys
+   2.5s of timeouts per layer and then an empty editor. So the evidence from
+   this session narrows the claim, for this format only. Picking a *different*
+   format by hand is a different claim and gets that format's own capabilities;
+   re-picking the same one does not argue away a keypad that stayed silent.
+
+   It only ever takes capabilities away. A format that cannot read is not
+   talked into reading by anything that happens here. */
+let narrowed = null;             // { for: <dialect id>, caps: {...} }
+const effCaps = () => {
+  const id = effDialect();
+  const base = DIALECT_CAPS[id] || DIALECT_CAPS[IMPLEMENTED_DIALECT];
+  return narrowed && narrowed.for === id ? { ...base, ...narrowed.caps } : base;
+};
 
 const stepLimit = () => effCaps().maxSteps ?? MAX_STEPS;
 const delayOK   = () => effCaps().delay !== false;
@@ -776,10 +928,20 @@ const LAYOUTS = [
     readAs: [15, 3] },
   { keys: 12, knobs: 3, cols: 4, rows: 3 },
   { keys: 15, knobs: 3, cols: 5, rows: 3 },
+  /* The 4x4 grids. 16 keys and 3 knobs is verified on physical hardware --
+     a 514c:8850 bought in 2025 -- for identify, read-back, key bindings and
+     per-key RGB lighting. Slot 1 is the top-left key, running left to right
+     then top to bottom, with the knobs along the right-hand side.
+
+     readAs: these pads answer 0xFB with their true geometry but will only
+     stream records for a read addressed to keys + 3*knobs as plain keys.
+     "0xFA 16 3" yields 16 records and stops; "0xFA 25 0" yields all 25.
+     The firmware counts slots and does not care how the total is split --
+     the same quirk the 12-key/4-knob SikaiCase shows above. */
   { keys: 16, knobs: 0, cols: 4, rows: 4 },   // ch57x-3 "4x4" devices
-  { keys: 16, knobs: 1, cols: 4, rows: 4 },
-  { keys: 16, knobs: 2, cols: 4, rows: 4 },
-  { keys: 16, knobs: 3, cols: 4, rows: 4 },
+  { keys: 16, knobs: 1, cols: 4, rows: 4, readAs: [19, 0] },
+  { keys: 16, knobs: 2, cols: 4, rows: 4, readAs: [22, 0] },
+  { keys: 16, knobs: 3, cols: 4, rows: 4, readAs: [25, 0] },
 ];
 const DEFAULT_LAYOUT = { keys: 12, knobs: 2, cols: 3, rows: 4 };
 
@@ -859,6 +1021,7 @@ function blankProfile() {
     layers: Array.from({ length: N_LAYERS }, () => ({
       bindings: {},                        // slot id -> binding
       led: { mode: "backlight", color: 1 },
+      rgb: blankRgb(),
     })),
   };
 }
@@ -885,6 +1048,7 @@ function loadProfile() {
     for (const l of p.layers) {
       if (!l.bindings || typeof l.bindings !== "object") l.bindings = {};
       if (!l.led) l.led = { mode: "backlight", color: 1 };
+      if (!l.rgb) l.rgb = blankRgb();
     }
     return p;
   } catch { return blankProfile(); }
@@ -1352,8 +1516,87 @@ function ledReports(layerIdx, led) {
   ];
 }
 
+/** Every report needed to set this profile's lighting, in the format the
+    keypad actually speaks. Per-key formats always write all three layers --
+    see the RGB_KEYS block for the byte that makes that necessary. */
+function lightingReports(prof) {
+  const caps = effCaps();
+  if (!caps.led) return [];
+  const out = [];
+  if (caps.rgb) {
+    for (let l = 0; l < N_LAYERS; l++) out.push(rgbRecord(l, prof.layers[l].rgb));
+    out.push(msg([CMD_COMMIT, 0xFE, 0xFF]));
+    return out;
+  }
+  for (let l = 0; l < N_LAYERS; l++) out.push(...ledReports(l, prof.layers[l].led));
+  return out;
+}
+
 const i8 = v => ((v | 0) + 256) & 0xff;
 const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, "0")).join(" ");
+
+/* ------------------------------------------------------------------
+   Decoding a stored record in the Alternative B format.
+
+   Confirmed on a 514c:8850: the 0xFA reply mirrors a 0xFD write byte for
+   byte, which is to say ch3Reports() read backwards.
+
+     [0] 0xFA  [1] slot  [2] layer(1-based)  [3] type  [4] ?  [5] count
+     [6..] one three-byte entry per count: 0x00 0x00 <code>
+
+   Byte 4 comes back as 0x00 on some slots and 0x01 on others on a pad
+   whose records are all factory defaults, and ch3Reports writes 0 there,
+   so it is read as "not the count" and otherwise left alone.
+
+   Modifiers are not packed alongside the keycode the way the standard
+   format does it. Each one is its own entry carrying a sentinel from
+   CH3_MODS, and applies to the keycode entries that follow it, so the
+   decoder has to re-gather them.
+   ------------------------------------------------------------------ */
+function decodeCh3Record(d) {
+  const type = d[3], count = d[5];
+  const raw = Array.from(d);
+  // Entry i is the third byte of the i-th triple.
+  const entry = i => d[6 + 3 * i + 2];
+
+  if (type === TYPE_KEYBOARD) {
+    const steps = [];
+    let mods = 0;
+    for (let i = 0; i < Math.min(count || 0, CH3_MAX_ENTRIES); i++) {
+      const c = entry(i);
+      const bit = CH3_MODS.indexOf(c);
+      if (bit >= 0) { mods |= 1 << bit; continue; }
+      if (!c) continue;                        // padding
+      steps.push({ mods, code: c });
+      mods = 0;                                // modifiers bind to one keycode
+    }
+    if (!steps.length) return null;            // slot is genuinely empty
+    return { type: "key", steps, delay: 0, _raw: raw };
+  }
+
+  if (type === TYPE_MEDIA) {
+    // Written as two entries, low byte then high byte.
+    const media = entry(0) | (entry(1) << 8);
+    if (!media) return null;
+    return { type: "media", media, _raw: raw };
+  }
+
+  if (type === TYPE_MOUSE) {
+    // ch3Reports lays this out as five entries: modifier, buttons, dx, dy,
+    // wheel. Which of them is meant is not encoded, so it is inferred the
+    // same way round as it is written.
+    const mod = entry(0), buttons = entry(1);
+    const dx = s8(entry(2)), dy = s8(entry(3)), wheel = s8(entry(4));
+    const modBit = Number(Object.keys(CH3_MOUSE).find(k => CH3_MOUSE[k] === mod) || 0);
+    if (wheel) return { type:"mouse", action:"wheel", buttons:0, mod:modBit, wheel, dx:0, dy:0, _raw: raw };
+    if (dx || dy) return { type:"mouse", action:"move", buttons:0, mod:modBit, wheel:1, dx, dy, _raw: raw };
+    if (buttons) return { type:"mouse", action:"click", buttons, mod:modBit, wheel:1, dx:0, dy:0, _raw: raw };
+    return null;
+  }
+
+  if (type === 0) return null;                 // never programmed
+  return { type: "raw", raw, _raw: raw };
+}
 
 /* ------------------------------------------------------------------
    Decoding a stored record.
@@ -1364,7 +1607,8 @@ const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, "0")).join(" ")
      [0] 0xFA   [1] slot   [2] layer(1-based)   [3] type
      [9] count / mouse action   [10..] payload
    ------------------------------------------------------------------ */
-function decodeRecord(d) {
+function decodeRecord(d, forDialect) {
+  if ((forDialect || effDialect()) === "ch57x-3") return decodeCh3Record(d);
   const type = d[3], count = d[9];
   const raw = Array.from(d);
 
@@ -1561,6 +1805,7 @@ async function connect(broad) {
     // ch57x-keyboard-tool sends an all-zero report right after claiming the
     // interface, before anything else. Harmless (0x00 is not a command) and
     // apparently needed by some units, so do the same.
+    narrowed = null;   // a fresh keypad; nothing learned about it yet
     const early = modelFor(device.vendorId, device.productId, device.productName);
     if (DIALECT_CAPS[early?.dialect]?.wake !== false)
       try { const w = frame(new Uint8Array(REPORT_LEN), framing);
@@ -1622,13 +1867,25 @@ async function connect(broad) {
     // second-guessed here; LCTECH's expects nothing but its own reports.
     let found = null;
     if (!forcedDialect && dialect === "ch57x-3") {
-      const early = await detect(true);
-      if (early && layoutFits(early, DIALECT_CAPS[IMPLEMENTED_DIALECT])) {
+      const probe = await detect(true);
+      // Keep the answer either way. A 4x4 pad is too wide for the standard
+      // format to address but answers 0xFB and 0xFA perfectly well in its
+      // own, and asking twice wastes 2.5s of timeouts for nothing.
+      found = probe;
+      if (!probe) {
+        // It did not answer. Read-back and lighting for this format rest on
+        // one keypad that did, so they are not claimed for this one.
+        narrowed = { for: "ch57x-3", caps: { read: false, led: false, rgb: false } };
+        log(`This keypad did not answer the identify command, so read-back and ` +
+            `lighting are switched off for it — those are confirmed on one keypad ` +
+            `of this format, and this is not behaving like it. Writing bindings ` +
+            `still works.`, "w");
+      }
+      if (probe && layoutFits(probe, DIALECT_CAPS[IMPLEMENTED_DIALECT])) {
         log(`This keypad's USB id is listed under the "${dialectName(dialect)}" format, but it ` +
             `answers the standard read commands, so it is being treated as "` +
             `${dialectName(IMPLEMENTED_DIALECT)}". Reading and lighting are switched on.`, "g");
         dialect = IMPLEMENTED_DIALECT;
-        found = early;
       }
     }
     const caps = effCaps();
@@ -1644,10 +1901,11 @@ async function connect(broad) {
         : `Your keypad speaks a different command format from the one this tool has ` +
           `been tested against. Support for it was written from other people's ` +
           `research and has never been tried on real hardware.`, "w");
-      log(`You can still write to it, but at your own risk: this format has no way ` +
-          `to read the keypad back, so nothing can be checked afterwards.`, "w");
+      if (!caps.read)
+        log(`You can still write to it, but at your own risk: this format has no way ` +
+            `to read the keypad back, so nothing can be checked afterwards.`, "w");
       if (!caps.led) log(`Backlight control is unavailable for it, so those settings are switched off.`, "w");
-      log(`Set your model with the Layout dropdown — this keypad cannot be asked.`, "w");
+      if (!caps.read) log(`Set your model with the Layout dropdown — this keypad cannot be asked.`, "w");
       log(`If the keys do not respond after writing, try the other command format ` +
           `from the dropdown next to the model. Please report either way: ` +
           `github.com/jvspier/macropad-rebind/issues (format id: ${dialect})`, "w");
@@ -1710,6 +1968,7 @@ function disconnected() {
   device = null;
   framing = DEFAULT_FRAMING;
   dialect = IMPLEMENTED_DIALECT;
+  narrowed = null;             // belongs to the keypad that is now gone
   // The override belongs to the keypad it was chosen for. The selector hides
   // itself when nothing is connected, so a leftover override would be applied
   // to the next keypad with no way to see that it was set.
@@ -1895,11 +2154,11 @@ async function writeAll() {
         for (const r of bindingReports(Number(slot), b)) await send(r);
         slots++;
       }
-      if (effCaps().led)
-        for (const r of ledReports(l, lay.led)) await send(r);
     }
     layer = saved;
-    log(`Sent ${slots} binding${slots === 1 ? "" : "s"} and ${N_LAYERS} backlight settings.`);
+    for (const r of lightingReports(profile)) await send(r);
+    log(`Sent ${slots} binding${slots === 1 ? "" : "s"}` +
+        (effCaps().led ? ` and ${N_LAYERS} backlight settings.` : `.`));
 
     // Read it straight back. "The write returned no error" is not the same as
     // "the device stored it", and on unfamiliar variants that gap is exactly
@@ -1948,8 +2207,12 @@ async function applyLed() {
   const btn = $("btnApplyLed");
   btn.disabled = true;
   try {
-    for (const r of ledReports(layer, curLayer().led)) await send(r);
-    log(`Backlight applied to layer ${layer + 1}.`, "g");
+    for (const r of lightingReports(profile)) await send(r);
+    // A per-key format gets all three layers at once, on purpose; saying
+    // "layer 1" there would be a lie and would hide the reason it works.
+    log(effCaps().rgb
+      ? `Lighting applied to all ${N_LAYERS} layers.`
+      : `Backlight applied to layer ${layer + 1}.`, "g");
   } catch (err) {
     log("Lighting failed: " + err.message, "e");
   } finally {
@@ -2048,7 +2311,7 @@ function readCommand(keys, knobs, layerNumber) {
 }
 
 /** Pull every stored record off the device and return it as a profile. */
-async function readDeviceProfile(keys, knobs, verbose) {
+async function readDeviceProfile(keys, knobs, verbose, withLighting) {
   const want = keys + 3 * knobs;
   const next = blankProfile();
   for (let l = 0; l < N_LAYERS; l++) {
@@ -2070,7 +2333,37 @@ async function readDeviceProfile(keys, knobs, verbose) {
     }
     if (verbose) log(`layer ${l + 1}: ${got.length} record(s), ${Object.keys(next.layers[l].bindings).length} bound.`);
   }
+  // Only when the colours are actually wanted. The write path reads twice --
+  // once to show the diff, once to verify -- and never compares lighting, so
+  // three more round trips each way would be 3.6s of nothing.
+  if (withLighting) await readLighting(next, verbose);
   return next;
+}
+
+/** Fill in a profile's per-key colours from the device, where that is a
+    thing the device will tell us. Failure is not fatal: the bindings are
+    the point of a read, and a pad that stays silent here just keeps the
+    colours already in the editor. */
+async function readLighting(prof, verbose) {
+  if (!effCaps().rgb) return false;
+  let any = false;
+  for (let l = 0; l < N_LAYERS; l++) {
+    const got = (await Promise.all([
+      collect(1, 600),
+      send(msg([0xFA, LED_SLOT, l])),
+    ]))[0];
+    // Replies begin with the command they answer. Anything else is a stray
+    // record from the binding read above, not a lighting answer.
+    const d = got.find(r => r[0] === 0xFA);
+    if (!d) { prof.layers[l].rgb = profile.layers[l].rgb; continue; }
+    prof.layers[l].rgb = decodeRgbRecord(d);
+    any = true;
+  }
+  if (verbose)
+    log(any ? `Lighting read back for ${N_LAYERS} layer(s).`
+            : `This keypad did not answer the lighting read; colours in the editor are unchanged.`,
+        any ? "g" : "w");
+  return any;
 }
 
 /** Read every stored record and load it into the editor. */
@@ -2100,10 +2393,13 @@ async function readAll() {
     }
     const want  = keys + 3 * knobs;
 
-    const next = await readDeviceProfile(keys, knobs, true);
+    const next = await readDeviceProfile(keys, knobs, true, true);
     const total = next.layers.reduce((n, l) => n + Object.keys(l.bindings).length, 0);
 
     // Backlight is not reported by 0xFA — keep whatever was set here.
+    // The backlight of a one-colour format cannot be read back, so the
+    // editor's setting is kept. Per-key colours now can be, and readLighting
+    // has already either filled them in or left the editor's own in place.
     for (let l = 0; l < N_LAYERS; l++) next.layers[l].led = profile.layers[l].led;
 
     profile = next;
@@ -2291,10 +2587,37 @@ function renderKnobs() {
   });
 }
 
+/* Which key of the RGB grid the colour picker is pointed at. Independent of
+   the binding editor's `sel`: wanting to recolour a key you are not rebinding
+   is the normal case, and tying the two together made the grid jump about. */
+let rgbSel = 0;
+
+/* The mode <select> is shared between the two lighting editors, so its
+   markup is the one copy of the one-colour mode list. Kept verbatim rather
+   than rebuilt, so the names and values stay where a reader expects them. */
+let ledModeHtml = null;
+function restoreLedModes() {
+  const el = $("ledMode");
+  if (ledModeHtml === null) ledModeHtml = el.innerHTML;
+  if (el.dataset.kind === "rgb") { el.innerHTML = ledModeHtml; delete el.dataset.kind; }
+}
+
 function renderLed() {
+  const caps = effCaps();
+  // Two different lighting models, one card. The one-colour-and-a-mode
+  // controls and the per-key grid are mutually exclusive, and which applies
+  // is a property of the command format, not of the keypad's own report.
+  const rgbMode = !!caps.rgb;
+  $("rgbPanel").classList.toggle("hidden", !rgbMode);
+  if (rgbMode) { renderRgb(); return; }
+
   const led = curLayer().led;
+  // Put the one-colour modes back if the per-key editor borrowed the select.
+  restoreLedModes();
   $("ledMode").value = led.mode;
   $("ledColorField").classList.toggle("hidden", led.mode === "off");
+  $("applyLedHint").textContent =
+    "Sends this layer's backlight record straight away, without a full write.";
 
   const sw = $("ledColors");
   sw.textContent = "";
@@ -2318,6 +2641,68 @@ function renderLed() {
   const r = ledReports(layer, led)[0];
   $("ledCode").innerHTML = `Layer ${layer + 1} packet: <code>03 ${hex(r.subarray(0, 12))}</code>`;
 
+}
+
+/** The per-key colour editor: one cell per key, laid out like the keypad. */
+function renderRgb() {
+  const rgb = curLayer().rgb || (curLayer().rgb = blankRgb());
+  const mode = $("ledMode");
+  if (ledModeHtml === null) ledModeHtml = mode.innerHTML;
+  // Reuse the mode <select>, with this format's own modes in it.
+  if (mode.dataset.kind !== "rgb") {
+    mode.dataset.kind = "rgb";
+    mode.textContent = "";
+    for (const [code, name] of RGB_MODES) mode.append(new Option(name, String(code)));
+  }
+  mode.value = String(rgb.mode);
+  // The colours are still worth showing and editing in an effect mode -- the
+  // pad keeps them, and switching back to steady brings them straight back --
+  // but it would be a lie to imply they are what you are about to see.
+  const steady = rgb.mode === RGB_MODE_STEADY;
+  $("ledColorField").classList.add("hidden");
+
+  const n = Math.min(layout.keys, RGB_KEYS);
+  const cols = Math.max(1, Math.min(layout.cols || 4, n));
+  const g = $("rgbGrid");
+  g.textContent = "";
+  g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  if (rgbSel >= n) rgbSel = 0;
+  for (let i = 0; i < n; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "rgbcell" + (i === rgbSel ? " sel" : "");
+    b.style.background = rgb.keys[i] || "#000000";
+    b.title = `Key ${i + 1} — ${rgb.keys[i]}`;
+    b.setAttribute("aria-label", `Key ${i + 1}, ${rgb.keys[i]}`);
+    b.setAttribute("aria-pressed", i === rgbSel ? "true" : "false");
+    const kn = document.createElement("span");
+    kn.className = "kn";
+    // Black on a bright key, white on a dark one. A fixed colour leaves the
+    // number invisible at one end of the range or the other, and an unlit key
+    // is black, which is the end people will actually be looking at.
+    kn.style.color = readableOn(rgb.keys[i]);
+    kn.textContent = String(i + 1);
+    b.append(kn);
+    b.onclick = () => { rgbSel = i; renderLed(); };
+    g.append(b);
+  }
+  $("rgbPick").value = rgb.keys[rgbSel] || "#000000";
+
+  $("btnApplyLed").disabled = !device || !verified || !effCaps().led;
+  $("clearLayerName").textContent = `layer ${layer + 1}`;
+  $("blankLayerName").textContent = `layer ${layer + 1}`;
+  $("applyLedHint").textContent =
+    `Sends all ${N_LAYERS} layers' colours straight away, without a full write. ` +
+    `All three go together because the keypad never says which layer it is showing, ` +
+    `and a layer written with mode Off stays dark.`;
+  $("rgbHint").textContent =
+    `Key ${rgbSel + 1} of ${n}. ` +
+    (steady ? "" : "This layer is set to a built-in effect, which paints its own " +
+                   "colours over these. ") +
+    (layout.knobs ? "The knobs have no colour of their own: this keypad accepts one " +
+                    "and stores black." : "");
+  const r = rgbRecord(layer, rgb);
+  $("ledCode").innerHTML = `Layer ${layer + 1} packet: <code>03 ${hex(r.subarray(0, 16))} …</code>`;
 }
 
 /* ==================================================================
@@ -2732,6 +3117,7 @@ $("fileImport").onchange = async e => {
     for (const l of profile.layers) {
       l.bindings ||= {};
       l.led ||= { mode: "backlight", color: 1 };
+      l.rgb ||= blankRgb();
     }
     sel = null;
     saveProfile();
@@ -2801,11 +3187,27 @@ $("btnClearBinding").onclick = () => {
   renderAll();
 };
 $("ledMode").onchange = e => {
-  const led = curLayer().led;
-  led.mode = e.target.value;
+  if (effCaps().rgb) curLayer().rgb.mode = Number(e.target.value);
+  else curLayer().led.mode = e.target.value;
   saveProfile();
   renderLed();
 };
+// `input`, not `change`: a colour picker fires input as it is dragged, which
+// is what makes the grid track the wheel.
+$("rgbPick").oninput = e => {
+  const rgb = curLayer().rgb;
+  if (!rgb || rgbSel >= rgb.keys.length) return;
+  rgb.keys[rgbSel] = e.target.value;
+  saveProfile();
+  renderRgb();
+};
+$("btnRgbAll").onclick = () => {
+  const rgb = curLayer().rgb;
+  rgb.keys = rgb.keys.map(() => $("rgbPick").value);
+  saveProfile();
+  renderRgb();
+};
+
 
 if (!("hid" in navigator)) {
   $("noWebHID").classList.remove("hidden");

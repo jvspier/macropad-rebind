@@ -99,7 +99,8 @@ const windowStub = { addEventListener() {} };
    reply share one layout — only byte 0 differs, 0xFE vs 0xFA — so replaying a
    stored write means swapping that byte and nothing else. */
 function makeDevice({ keys = 12, knobs = 2, pid = 0x8842, vid = 0x1189, silent = false, fbByte = 0xfb, knobSlotList = null,
-                      descriptor = null, usagePage = 0xff00, productName = "USB Composite Device" } = {}) {
+                      descriptor = null, usagePage = 0xff00, productName = "USB Composite Device",
+                      ch3 = false } = {}) {
   const listeners = [];
   const sent = [];
   // `descriptor` ({ inputReports, outputReports, featureReports }) makes this
@@ -126,6 +127,31 @@ function makeDevice({ keys = 12, knobs = 2, pid = 0x8842, vid = 0x1189, silent =
     // Real encoder slots when the caller knows them; the generic run otherwise.
     const ks = knobSlotList || Array.from({ length: knobs * 3 }, (_, i) => 16 + i);
     for (const slot of ks) seed(l, slot, 0xea);
+  }
+
+  /* ---- the Alternative B pad ----
+
+     A 4x4 keypad behaves differently enough that pretending otherwise would
+     test nothing. Measured on a real 514c:8850 and reproduced here:
+
+       - it answers 0xFB with its true 16/3, which the Standard format cannot
+         address, so the app must keep it on its own format;
+       - its records are a different shape, count at byte 5;
+       - it writes with 0xFD, not 0xFE;
+       - "0xFA 16 3" gives 16 records and stops. Only "0xFA 25 0" gives 25,
+         which is what `readAs` exists for -- so this mock refuses the honest
+         address, or the quirk would go untested;
+       - it answers "0xFA B0 <layer>" with its lighting record;
+       - and it accepts the three knob colour triplets and stores black.  */
+  const led = new Map();            // layer -> [mode, ...triplets]
+  if (ch3) {
+    config.clear();
+    for (let l = 0; l < 3; l++) {
+      // Factory defaults: slots 1..25 bound to 'a'..'y'.
+      for (let slot = 1; slot <= keys + 3 * knobs; slot++)
+        config.set(key(l, slot), [0xfa, slot, l + 1, 1, 1, 1, 0, 0, 0x03 + slot]);
+      led.set(l, [0xfa, 0x01, ...Array(19 * 3).fill(0)]);
+    }
   }
 
   const emit = bytes => {
@@ -156,6 +182,31 @@ function makeDevice({ keys = 12, knobs = 2, pid = 0x8842, vid = 0x1189, silent =
       sent.push({ id, b, raw });
       if (silent && (b[0] === 0xfb || b[0] === 0xfa)) return;
       if (b[0] === 0xfb) { emit([fbByte, keys, knobs]); return; }
+      if (ch3) {
+        if (b[0] === 0xfd && b[1] !== 0xfe && !this.deaf) {
+          const layer = (b[2] || 1) - 1, slot = b[1];
+          if (slot >= 1 && slot < 0xb0) config.set(key(layer, slot), [0xfa, ...b.slice(1)]);
+          return;
+        }
+        if (b[0] === 0xfe && b[1] === 0xb0 && !this.deaf) {
+          // Keys store; the three knob triplets are accepted and zeroed.
+          const trips = b.slice(4, 4 + 19 * 3);
+          for (let i = 16 * 3; i < 19 * 3; i++) trips[i] = 0;
+          led.set(b[2], [0xfa, b[3], ...trips]);
+          return;
+        }
+        if (b[0] === 0xfa && b[1] === 0xb0) { emit(led.get(b[2]) || []); return; }
+        if (b[0] === 0xfa) {
+          // Only the keys + 3*knobs address gets the whole set.
+          const layer = (b[3] || 1) - 1;
+          const want = b[1] === keys + 3 * knobs && b[2] === 0 ? keys + 3 * knobs : keys;
+          let n = 0;
+          for (const [k, rec] of config)
+            if (k.startsWith(`${layer}:`) && n++ < want) emit(rec);
+          return;
+        }
+        return;
+      }
       if (b[0] === 0xfe && !this.deaf) {
         // b[1] slot, b[2] layer (1-based). Store it as the read reply.
         const layer = (b[2] || 1) - 1, slot = b[1];
@@ -189,7 +240,8 @@ const app = new Function(
            "posOfSlot, disconnected, LAYOUTS, effDialect, loadLayout, " +
            "setForced: d => { forcedDialect = d; }, setLayout, " +
            "profile: () => profile, setProfile: p => { profile = p; }, " +
-           "layoutOf: () => layout, dialectOf: () => dialect, $ };"
+           "layoutOf: () => layout, dialectOf: () => dialect, " +
+           "effCaps, applyLed, lightingReports, rgbSelOf: () => rgbSel, $ };"
 )(document, navigator, windowStub, ls, Option, () => true, () => {}, class {}, { createObjectURL: () => "", revokeObjectURL() {} });
 
 console.log("\nscript loads and renders without throwing");
@@ -280,18 +332,39 @@ console.log("\ncapability gating follows the override, not the detected dialect"
 // Forcing a format with no backlight command and no read-back must actually
 // change what is sent. Gating on the *detected* dialect instead meant a forced
 // format still got ch57x-1 LED records and a meaningless read-back diff.
-app.setForced("ch57x-3");
+app.setForced("ch57x-2");
 const pg = app.profile();
 for (const l of pg.layers) l.bindings = {};
 pg.layers[0].bindings[1] = { type: "media", media: 0xe9 };
 device.sent.length = 0;
-const beforeGate = logText().length;
+let beforeGate = logText().length;
 await app.writeAll();
-const gateLog = logText().slice(beforeGate);
+let gateLog = logText().slice(beforeGate);
 ok("something was written", device.sent.length > 0);
 eq("no backlight records for a format that has none",
    device.sent.filter(r => r.b[1] === 0xb0).length, 0);
 ok("and it says the write cannot be checked", /cannot be read back/i.test(gateLog));
+app.setForced(null);
+
+// Alternative B does light up, per key, and that is the whole point of
+// lightingReports: one record per layer and a single commit, never a record
+// for the current layer alone. Forcing it must produce exactly that.
+app.setForced("ch57x-3");
+device.sent.length = 0;
+beforeGate = logText().length;
+await app.writeAll();
+gateLog = logText().slice(beforeGate);
+const ledRecs = device.sent.filter(r => r.b[0] === 0xfe && r.b[1] === 0xb0);
+eq("one lighting record per layer for a per-key format", ledRecs.length, 3);
+eq("  addressed 0-based, unlike key records",
+   ledRecs.map(r => r.b[2]).join(","), "0,1,2");
+ok("  every layer gets a non-zero mode, or the pad sits dark",
+   ledRecs.every(r => r.b[3] !== 0));
+eq("  and 19 colour triplets follow the mode",
+   ledRecs[0].b.length >= 4 + 3 * 19, true);
+ok("  one commit, after the last layer",
+   device.sent.filter(r => r.b[0] === 0xfd && r.b[1] === 0xfe && r.b[2] === 0xff).length >= 1);
+ok("and it does not claim the write cannot be checked", !/cannot be read back/i.test(gateLog));
 app.setForced(null);
 
 console.log("\nbindings that cannot fit the format stop the write before it starts");
@@ -683,6 +756,117 @@ app.setForced("ch57x-3");
 eq("the override is in force", app.effDialect(), "ch57x-3");
 app.disconnected();
 eq("unplugging clears it", app.effDialect(), "ch57x-1");
+
+/* ------------------------------------------------------------------
+   A 4x4 keypad, end to end.
+
+   This is the keypad the Alternative B support was written for and
+   confirmed on: 16 keys, 3 knobs, 514c:8850. Everything here was measured
+   on the physical unit first -- see docs/PROTOCOL.md -- and the mock is
+   built to behave the same way, including the awkward parts.
+   ------------------------------------------------------------------ */
+console.log("\na 4x4 keypad, end to end");
+const pad44 = makeDevice({ vid: 0x514c, pid: 0x8850, keys: 16, knobs: 3, ch3: true });
+current = pad44; app.disconnected();
+let before44 = logText().length;
+await app.connect(false);
+{
+  const log44 = logText().slice(before44);
+  eq("it keeps its own format", app.effDialect(), "ch57x-3");
+  eq("  which is not promoted to Standard", app.effDialect() !== "ch57x-1", true);
+  eq("  and the layout is adopted from the keypad",
+     `${app.layoutOf().keys}/${app.layoutOf().knobs}`, "16/3");
+  eq("  Read is available", app.$("btnRead").disabled, false);
+  eq("  Write is available", app.$("btnWrite").disabled, false);
+  eq("  so is lighting", app.$("btnApplyLed").disabled, false);
+  // The connect log used to tell every non-Standard pad it could not be read
+  // back and that its model had to be set by hand. Both are now untrue here.
+  ok("  and it is not told it cannot be read back", !/no way to read the keypad back/i.test(log44));
+  ok("  nor to set its model by hand", !/cannot be asked/i.test(log44));
+  // Blanking stays off: it sends Standard-shaped empty records and 0xFC.
+  eq("  but Blank stays off", app.$("btnBlank").disabled, true);
+  eq("  and so does Repair", app.$("btnRepair").disabled, true);
+}
+
+console.log("\n  reading it back gets the bindings and the colours");
+{
+  // The read must be addressed as 25 keys / 0 knobs, not 16/3. The mock only
+  // answers in full for the former, exactly as the hardware does.
+  // 0xFA 25 0 <layer>, not 0xFA 16 3 <layer>.
+  eq("addressed as keys + 3*knobs",
+     app.readCommand(16, 3, 1).map(b => b.toString(16)).join(" "), "fa 19 0 1");
+  pad44.sent.length = 0;
+  await app.readAll();
+  const prof = app.profile();
+  const bound = Object.keys(prof.layers[0].bindings).length;
+  eq("all 25 slots came back", bound, 25);
+  // Factory defaults in the mock are 'a' upwards, as on the real pad.
+  eq("  slot 1 decoded",  prof.layers[0].bindings[1].steps[0].code, 0x04);
+  eq("  slot 16 decoded", prof.layers[0].bindings[16].steps[0].code, 0x13);
+  eq("  slot 25 decoded", prof.layers[0].bindings[25].steps[0].code, 0x1c);
+  ok("  and the count was read from byte 5, not byte 9",
+     prof.layers[0].bindings[1].steps.length === 1);
+  ok("the lighting record was asked for",
+     pad44.sent.some(r => r.b[0] === 0xfa && r.b[1] === 0xb0));
+  eq("  and its colours landed in the editor",
+     /^#[0-9a-f]{6}$/.test(prof.layers[0].rgb.keys[0]), true);
+}
+
+console.log("\n  and writing sends bindings in its own shape, plus every layer's colours");
+{
+  const prof = app.profile();
+  for (const l of prof.layers) l.bindings = {};
+  prof.layers[0].bindings[16] = { type: "key", delay: 0, steps: [{ mods: 0, code: 0x1d }] };
+  prof.layers[0].rgb = { mode: 1, keys: Array(16).fill("#ff00ff"), knobs: "#0000ff" };
+  prof.layers[1].rgb = { mode: 1, keys: Array(16).fill("#00ff00"), knobs: "#0000ff" };
+  prof.layers[2].rgb = { mode: 1, keys: Array(16).fill("#ffff00"), knobs: "#0000ff" };
+  pad44.sent.length = 0;
+  const beforeW = logText().length;
+  await app.writeAll();
+  const wlog = logText().slice(beforeW);
+  ok("bindings go out as 0xFD", pad44.sent.some(r => r.b[0] === 0xfd && r.b[1] === 16));
+  const ledW = pad44.sent.filter(r => r.b[0] === 0xfe && r.b[1] === 0xb0);
+  eq("one colour record per layer", ledW.length, 3);
+  eq("  layers 0, 1, 2", ledW.map(r => r.b[2]).join(","), "0,1,2");
+  ok("  none of them switched off", ledW.every(r => r.b[3] !== 0));
+  ok("and the write verified", /Verified/.test(wlog));
+
+  // Read the colours back off the mock and check they survived the trip.
+  await app.readAll();
+  const after = app.profile();
+  eq("layer 1 colour round-tripped", after.layers[0].rgb.keys[0], "#ff00ff");
+  eq("layer 2 colour round-tripped", after.layers[1].rgb.keys[0], "#00ff00");
+  eq("layer 3 colour round-tripped", after.layers[2].rgb.keys[0], "#ffff00");
+  eq("  mode too",                   after.layers[0].rgb.mode, 1);
+  // Measured on the real pad: it takes the knob triplets and stores black.
+  eq("the knobs come back black whatever was sent", after.layers[0].rgb.knobs, "#000000");
+}
+
+console.log("\n  a 4x4 that will not identify itself gets nothing it cannot be shown to do");
+{
+  const mute = makeDevice({ vid: 0x514c, pid: 0x8850, keys: 16, knobs: 3, ch3: true, silent: true });
+  current = mute; app.disconnected();
+  const beforeMute = logText().length;
+  await app.connect(false);
+  const mlog = logText().slice(beforeMute);
+  eq("read is withdrawn",     app.effCaps().read, false);
+  eq("  and so is lighting",  app.effCaps().led, false);
+  eq("  Read is disabled",    app.$("btnRead").disabled, true);
+  ok("  and the log says why", /did not answer the identify command/.test(mlog));
+  // The narrowing belongs to the keypad, not to the format, so re-picking the
+  // same format by hand does not argue it away -- this pad still did not answer.
+  app.setForced("ch57x-3");
+  eq("re-picking the same format changes nothing", app.effCaps().read, false);
+  // Picking a *different* format is a different claim, and gets that format's.
+  app.setForced("ch57x-1");
+  eq("another format gets its own capabilities", app.effCaps().read, true);
+  app.setForced(null);
+  eq("  and letting go returns to the narrowed one", app.effCaps().read, false);
+  // Writing bindings is not affected: that never depended on an answer.
+  eq("writing is still offered", app.$("btnWrite").disabled, false);
+  current = device; app.disconnected();
+  eq("unplugging clears the narrowing", app.effCaps().read, true);
+}
 
 const allLog = logText();
 ok("nothing anywhere logged a ReferenceError", !/is not defined/i.test(allLog));

@@ -120,16 +120,30 @@ says. No other format is asked: `1189:8890` has key bindings confirmed under
 ch57x-2 and a disputed format already, so it is left as it is, and LCTECH's
 expects nothing but its own reports.
 
-A real ch57x-3 pad is expected to stay silent, which is what keeps this safe,
-but nobody here has one to confirm it. If you have one, the log line "Reply does
-not begin with 0xFB" or "No reply" on connect is the thing to report.
+**This expectation was wrong.** A real ch57x-3 pad was expected to stay silent,
+which was what made the promotion safe. A `514c:8850` with 16 keys and 3 knobs
+answers `0xFB` perfectly well — `03 fb 10 03 0b` — and streams its records for
+`0xFA` too. What saves the promotion is the other half of the test: 16 keys is
+more than the Standard format's 15, so the layout does not fit and the pad keeps
+its own format. A ch57x-3 pad that *does* fit, were one to exist, would be
+promoted on the strength of an answer that no longer proves anything.
+
+Treat the reply as evidence of liveness, not of format. The honest statement is
+that Standard and Alternative B are not distinguished by whether `0xFB` is
+answered, only by the geometry in the answer.
 
 ### ch57x-3 (514C:8850)
 
-Ported here from ch57x-keyboard-tool's `k8850_4x4.rs` and **not verified against
-hardware** — nobody working on this has a unit that speaks it. (The one
-`514c:8850` pad that was tried speaks the Standard format; see above.) Payload offsets below exclude the
-report id, as elsewhere.
+Ported here from ch57x-keyboard-tool's `k8850_4x4.rs` and since **verified
+against hardware**: a `514c:8850` with a 4×4 grid and three knobs, bought in
+2025. Key bindings store and then type the right character, records read back
+byte for byte, and the keys light individually. See
+[Per-key RGB](#per-key-rgb-alternative-b) for the lighting, which is a different
+command from the Standard format's and was not known when this was written.
+Blanking and identity repair are still untried here, and `0xFC` in particular is
+not worth guessing at. (A *different* `514c:8850`, with 12 keys and 4 knobs,
+speaks the Standard format; see above. The id alone does not settle it.) Payload
+offsets below exclude the report id, as elsewhere.
 
     [0]     0xFD          write
     [1]     slot id       1..16 keys, 17.. knob actions
@@ -151,13 +165,39 @@ supported.**
 Each binding is followed by a single `FD FE FF` terminator — no `AA AA`
 separators.
 
-Two capabilities are simply absent: **no LED command is known**, and **no read
-command is known**. So on this dialect there is no read-back, which means no
-diff before writing and no verification after it. A writer should say so rather
-than imply the same confidence it has on ch57x-1.
+**Reading** — `0xFA` works, and the reply mirrors the write byte for byte with
+`0xFA` in byte 0, which makes the decoder the encoder read backwards:
+
+    [0]     0xFA
+    [1]     slot id
+    [2]     layer + 1
+    [3]     type
+    [4]     ?             0x00 on some slots and 0x01 on others, on a pad whose
+                          records are all factory defaults. Not the count.
+    [5]     count
+    [6..]   count three-byte entries, [0, 0, code]
+
+Note that the count is at byte **5** here and at byte **9** in the Standard
+format's record. A decoder written for one silently misreads the other: byte 9 in
+an Alternative B record is the third byte of the second entry, so a two-entry
+macro decodes as a plausible-looking count and the whole thing goes wrong
+quietly. Read the dialect first.
+
+Modifiers have to be re-gathered on the way back in: each `0xF1`–`0xF8` entry
+sets a bit that then applies to the keycode entry following it.
+
+Addressing a read needs care — see the `readAs` note under [Commands](#commands).
+`FA 16 3` yields 16 records and stops; `FA 25 0` yields all 25.
+
+**Lighting** — present, and per-key. See
+[Per-key RGB](#per-key-rgb-alternative-b). The earlier statement that no LED
+command and no read command were known for this dialect was true of what had been
+found, not of the hardware.
 
 Slot numbering differs too — 16 keys rather than 15, so knob actions begin at
-slot **17**, not 16.
+slot **17**, not 16. Slot 1 is the **top-left** key, running left to right then
+top to bottom, with the knobs along the right-hand side — confirmed by lighting
+keys one at a time and looking.
 
 ### ch57x-2 (1189:8890)
 
@@ -346,6 +386,11 @@ Writes and reads share one layout. Only byte 0 differs — `0xFE` going out,
     [9]      step count, or mouse action, or LED flag
     [10..]   payload
 
+This is the **Standard** format's layout. Alternative B uses the same idea with
+different offsets — count at byte 5, three-byte entries from byte 6 — and its
+lighting record is a different shape again. Everything in this chapter is about
+Standard unless it says otherwise.
+
 ### Slots
 
     1..15     keys
@@ -406,7 +451,18 @@ because plenty of unrelated hardware exposes a vendor HID collection on usage pa
 slot. **Layer 3 returns its records out of order**, so key on the slot byte in
 the reply rather than on arrival order.
 
-`0xFA` does not report backlight state or inter-step delays.
+`0xFA` does not report inter-step delays.
+
+`0xFA` *does* report backlight state on the pads that have per-key colour:
+`FA B0 <layer 0-2>` answers with the stored record. The claim that it does not
+came from the Standard format, where it holds. See
+[Per-key RGB](#per-key-rgb-alternative-b).
+
+**The geometry a read is addressed to is not the geometry the pad reports.** A
+`514c:8850` answers `0xFB` with 16 keys and 3 knobs, then gives up 16 records for
+`FA 16 3` and all 25 for `FA 25 0`. The firmware counts `keys + 3*knobs` and does
+not care how the total is split; the 12-key, 4-knob SikaiCase shows the same
+quirk from the other direction. Hence `readAs` in the layout table.
 
 ## A newer hardware generation exists
 
@@ -582,11 +638,101 @@ undiscovered. The 2025 build extends those buttons to `K27_BK` and grows the
 palette from 7 entries to 25, but that belongs to later hardware — this firmware
 decodes four bits of colour and only values 1–7, measured.
 
+> **Scope.** All of the above is about `1189:8842` and the Standard format, where
+> it still holds. It is not true of the hardware generation below. The reasoning
+> that led here — inert `_BK` widgets, a single `SetRgb_Led_Key(int)`, a nibble of
+> colour — was sound for the pad it was done on and wrong as a general claim, and
+> it is left standing because the next person to read the same binary will reach
+> the same place. See [Per-key RGB](#per-key-rgb-alternative-b).
+
 ### Why a pad can still show several colours at once
 
 The firmware drives LEDs individually — mode 4 lights exactly one key, and the
 wave modes light keys one at a time. So per-key state exists inside the firmware;
-it is only the *host* that has no way to address it.
+it is only the *host* that has no way to address it — on `1189:8842`. On the
+hardware below, it does.
+
+## Per-key RGB (Alternative B)
+
+Verified on a `514c:8850` with 16 keys and 3 knobs, December 2025. Captured from
+the vendor configurator with `usbmon` while it repainted the pad live, then
+reproduced byte for byte against the same pad, and then again from the bytes this
+app generates.
+
+Nothing about this resembles the Standard format's lighting. It is a different
+command, a different record, 24-bit colour instead of a nibble, and the layer
+byte counts from a different base.
+
+### Writing
+
+    03 FE B0 <layer 0-2> <mode>  <R G B> x16 keys  <R G B> x3 knobs
+    03 FE B0 ...                 (the next layer)
+    03 FE B0 ...                 (and the next)
+    03 FD FE FF                  commit, once, after the last layer
+
+64-byte reports to interface 0, report id `0x03`, endpoint 4 OUT. The record runs
+to 61 bytes (`4 + 19*3`) and the rest is zero padding.
+
+### Reading
+
+    03 FA B0 <layer 0-2>    ->   03 FA <mode>  <R G B> x16  <R G B> x3
+
+### Three things that are easy to get wrong
+
+**Write every layer, every time.** The mode byte must be non-zero on all three
+layers, not just the one being edited. Mode `0` is off, and the host has no way
+to ask which layer the pad is currently showing — the layer button is on the
+keypad itself. The vendor software writes the real mode to the layer it is
+editing and `0` to the others, which is correct *for it* because it tracks the
+layer; copied to a host that does not, it leaves the pad dark whenever the pad
+happens to be showing one of the other two. That single byte accounts for a long
+run of writes that stored and read back perfectly while nothing lit up, and
+plausibly for why the owner of this pad had never seen its backlight at all.
+
+**The layer byte is 0-based here and 1-based in a key record.** Both were
+checked against the same pad. They really do differ.
+
+**The colour is plain 24-bit RGB.** The vendor binary is full of `LED_color_1`
+through `LED_color_56` and masks colour nibbles in `SetRgb_Led_Key`, all of which
+reads like a palette index and is not — those are its own swatch list. Only the
+`usbmon` capture settled it.
+
+### Modes
+
+There are six, `0`–`5`. `0` is off and `1` is the per-key colour above. `2`–`5`
+are built-in animations that paint over the stored colours. They are not named
+here because they are not named anywhere: the vendor UI says "LED Mode" six times
+and its binary has `LED_Mode_0` through `LED_Mode_5`. Nobody has catalogued what
+they do.
+
+### The knob triplets
+
+The record carries three triplets after the sixteen key triplets, where the
+vendor software puts a knob colour — one per knob, not one per knob *action*. On
+this pad they are accepted and discarded: write `FF 00 00` and the pad stores and
+reports `00 00 00`, confirmed by reading straight back. So this app still sends
+them, because the captured format has them and a pad that does use them should
+get them, but offers no control for a colour that provably does nothing.
+
+### What is still unknown
+
+- Whether `0xFC` means anything to this pad. Not sent, and not worth guessing at.
+- What modes `2`–`5` actually look like.
+- Whether pads with 16 keys and fewer than 3 knobs use the same 19 triplets.
+  The record length is fixed at 19 here regardless of how many knobs the pad
+  reports, which is what the vendor sends.
+- Whether the preamble matters. The vendor sends a key record before the LED
+  records; this app does not, and the write works without it. CH57x-Whisperer's
+  read preamble is a separate thing again — see above.
+
+### Against PR #175
+
+`skarard`'s PR #175 to `kriomant/ch57x-keyboard-tool` describes a 16-key variant
+with `NUM_KEY_SLOTS = 16`, a base-colour triplet in the header, and modes named
+`0=Off, 1=Static, 2=Reactive, 3=Ripple, 4=RainbowRows, 5=RainbowCols`. This pad
+takes 19 triplets with no base triplet and needs mode `01` for static colour. The
+mode numbering may well be right; the record shape, on this hardware, is not. The
+names above are not repeated as fact for that reason.
 
 That has a visible consequence. A colour change arriving **while a wave is still
 running** leaves the keys it has already passed holding the old colour and the
