@@ -22,9 +22,9 @@ const core = js.slice(
 
 const mod = await import(
   "data:text/javascript;base64," +
-  Buffer.from(core + "\nexport {bindingReports, ledReports, keySlot, knobSlot, decodeRecord, touch, emptyReports, variantReport, DEVICE_VARIANTS, textToSteps, diffProfiles, blankProfile, LAYOUTS, findLayout, gridOrder, posOfSlot, DEFAULT_LAYOUT, VENDOR_IDS, MODELS, modelFor, IMPLEMENTED_DIALECT, ch3Reports, DIALECT_CAPS, displayGrid, knobOrder, ORIENTATIONS, MEDIA, ch2Reports, DIALECT_LABEL, dialectName, MODIFIER_NAMES, MODIFIERS, modName, lcReports, reportBytes, configCollection, framingFor, frame, unframe, pickInterface, DEFAULT_FRAMING, REPORT_ID, REPORT_LEN};\n").toString("base64")
+  Buffer.from(core + "\nexport {rgbRecord, decodeRgbRecord, decodeCh3Record, blankRgb, lightingReports, rgbBytes, rgbHex, RGB_MODES, RGB_KEYS, RGB_KNOBS, RGB_MODE_STEADY, bindingReports, ledReports, keySlot, knobSlot, decodeRecord, touch, emptyReports, variantReport, DEVICE_VARIANTS, textToSteps, diffProfiles, blankProfile, LAYOUTS, findLayout, gridOrder, posOfSlot, DEFAULT_LAYOUT, VENDOR_IDS, MODELS, modelFor, IMPLEMENTED_DIALECT, ch3Reports, DIALECT_CAPS, displayGrid, knobOrder, ORIENTATIONS, MEDIA, ch2Reports, DIALECT_LABEL, dialectName, MODIFIER_NAMES, MODIFIERS, modName, lcReports, reportBytes, configCollection, framingFor, frame, unframe, pickInterface, DEFAULT_FRAMING, REPORT_ID, REPORT_LEN};\n").toString("base64")
 );
-const { bindingReports, ledReports, keySlot, knobSlot, decodeRecord, touch,
+const { rgbRecord, decodeRgbRecord, decodeCh3Record, blankRgb, lightingReports, rgbBytes, rgbHex, RGB_MODES, RGB_KEYS, RGB_KNOBS, RGB_MODE_STEADY, bindingReports, ledReports, keySlot, knobSlot, decodeRecord, touch,
         emptyReports, variantReport, DEVICE_VARIANTS, textToSteps, diffProfiles,
         blankProfile, LAYOUTS, findLayout, gridOrder, posOfSlot, DEFAULT_LAYOUT,
         VENDOR_IDS, MODELS, modelFor, IMPLEMENTED_DIALECT, ch3Reports,
@@ -667,8 +667,13 @@ console.log("\nch57x-3 encoder (514c:8850) — ported, NOT hardware-verified");
   eq("ch57x-1 allows 15",      DIALECT_CAPS["ch57x-1"].maxKeys, 15);
 
   // Capability flags must reflect what the dialect can actually do.
-  eq("ch57x-3 has no LED command",  DIALECT_CAPS["ch57x-3"].led, false);
-  eq("ch57x-3 has no read command", DIALECT_CAPS["ch57x-3"].read, false);
+  // Both of these used to assert the opposite. A 514c:8850 on a desk settled
+  // it: the format reads back and lights up, and the colour is per key.
+  eq("ch57x-3 reads back",          DIALECT_CAPS["ch57x-3"].read, true);
+  eq("ch57x-3 lights up",           DIALECT_CAPS["ch57x-3"].led, true);
+  eq("ch57x-3 is per-key RGB",      DIALECT_CAPS["ch57x-3"].rgb, true);
+  eq("ch57x-1 is not per-key RGB",  !DIALECT_CAPS["ch57x-1"].rgb, true);
+  eq("blanking still off for ch57x-3", DIALECT_CAPS["ch57x-3"].tested, false);
   eq("ch57x-3 is untested",         DIALECT_CAPS["ch57x-3"].tested, false);
   eq("ch57x-1 is tested",           DIALECT_CAPS["ch57x-1"].tested, true);
 }
@@ -834,6 +839,165 @@ console.log("\nmodifier names are per-platform, the byte is not");
     steps: [{ mods: 0x08, code: 0x0f }] })[0];
   eq("GUI+L still encodes as 0x08", r[10], 0x08);
   eq("  with keycode L", r[11], 0x0f);
+}
+
+/* ------------------------------------------------------------------
+   Per-key RGB, Alternative B.
+
+   The byte vectors here are not derived from the code: they were captured
+   off the wire with usbmon while the vendor configurator repainted a real
+   514c:8850, and reproduced byte for byte against the same keypad.
+   ------------------------------------------------------------------ */
+console.log("\nper-key RGB: the record on the wire");
+{
+  const rgb = { mode: 1, keys: ["#ff00ff", "#00ff00", "#ffff00"].concat(
+                  Array.from({ length: 13 }, () => "#000000")),
+                knobs: "#000000" };
+  const r = rgbRecord(0, rgb);
+  eq("command is 0xFE",            r[0], 0xfe);
+  eq("slot is 0xB0",               r[1], 0xb0);
+  eq("layer 0 is written as 0",    r[2], 0x00);
+  eq("  and layer 2 as 2",         rgbRecord(2, rgb)[2], 0x02);
+  eq("mode follows the layer",     r[3], 0x01);
+  eq("first key is RGB, not BGR",  hx(r.subarray(4, 7)), "ff 00 ff");
+  eq("  second",                   hx(r.subarray(7, 10)), "00 ff 00");
+  eq("  third",                    hx(r.subarray(10, 13)), "ff ff 00");
+  eq("16 key triplets then 3 knob triplets", RGB_KEYS * 3 + RGB_KNOBS * 3, 57);
+  eq("  so the record ends at byte 61", 4 + 57, 61);
+  eq("  which still fits one report",   r.length, REPORT_LEN);
+  eq("  and the tail is zero",
+     r.subarray(61).every(b => b === 0), true);
+
+  // The knob colour is one triplet per knob, not one per knob *action*.
+  // It is still sent even though the keypad it was captured from stores
+  // black no matter what -- see RGB_KNOBS. Dropping it from the record
+  // would stop matching the vendor's own writes for no gain.
+  const kn = rgbRecord(0, { mode: 1, keys: Array(16).fill("#000000"), knobs: "#010203" });
+  eq("knob colour repeats for each knob",
+     hx(kn.subarray(4 + 48, 4 + 57)), "01 02 03 01 02 03 01 02 03");
+
+  // Anything that is not six hex digits must become black rather than NaN.
+  eq("a junk colour is black", hx(rgbBytes("nonsense")), "00 00 00");
+  eq("a bare hex triplet works", hx(rgbBytes("ff8000")), "ff 80 00");
+  eq("and round-trips", rgbHex(0xff, 0x80, 0x00), "#ff8000");
+}
+
+console.log("\nper-key RGB: reading it back");
+{
+  // 03 FA <mode> then the triplets, exactly as a 514c:8850 answers 0xFA B0 n.
+  const reply = new Uint8Array(64);
+  reply.set([0xfa, 0x01], 0);
+  reply.set([0xff, 0x00, 0xff], 2);
+  reply.set([0x00, 0xff, 0x00], 5);
+  reply.set([0x10, 0x20, 0x30], 2 + 3 * RGB_KEYS);
+  const got = decodeRgbRecord(reply);
+  eq("mode comes back",   got.mode, 1);
+  eq("key 1",             got.keys[0], "#ff00ff");
+  eq("key 2",             got.keys[1], "#00ff00");
+  eq("unset keys are black", got.keys[15], "#000000");
+  eq("16 keys, no more",  got.keys.length, RGB_KEYS);
+  eq("knobs",             got.knobs, "#102030");
+
+  // A write of what was read must come back out the same way.
+  const again = decodeRgbRecord(
+    Uint8Array.of(0xfa, ...rgbRecord(0, got).subarray(3)));
+  eq("write then read is lossless", JSON.stringify(again), JSON.stringify(got));
+}
+
+console.log("\nper-key RGB: the default a new profile starts from");
+{
+  // That the default mode is not Off matters more than it looks. Mode 0 is
+  // dark, the host cannot ask which layer the pad is showing, and a profile
+  // that defaulted to Off would write three dark layers and look broken.
+  // lightingReports itself is exercised end to end in test-app.mjs, which
+  // can force a format; here only the pieces it is built from.
+  eq("a blank profile has colours at all", blankProfile().layers[0].rgb.keys.length, RGB_KEYS);
+  eq("  on every layer",
+     blankProfile().layers.every(l => l.rgb && l.rgb.keys.length === RGB_KEYS), true);
+  eq("  defaulting to the steady mode",    blankRgb().mode, RGB_MODE_STEADY);
+  eq("  which is not Off",                 RGB_MODE_STEADY !== 0, true);
+  eq("  and the colours are real",         /^#[0-9a-f]{6}$/.test(blankRgb().keys[0]), true);
+  eq("Off is still offered as a mode",     RGB_MODES.some(([c]) => c === 0), true);
+  eq("  and six modes are known",          RGB_MODES.length, 6);
+  eq("  numbered 0 to 5",                  RGB_MODES.map(([c]) => c).join(","), "0,1,2,3,4,5");
+  // All six watched on a 514c:8850. The third field is the one that matters:
+  // 2 and 3 are reactive and use the stored palette, 4 and 5 make their own.
+  // Assuming every animated mode overrides the palette is wrong for half.
+  eq("  every mode is named",              RGB_MODES.every(([, n]) => n && !/effect \d/.test(n)), true);
+  eq("  steady uses the colours",          RGB_MODES[1][2], true);
+  eq("  press-to-light uses them",         RGB_MODES[2][2], true);
+  eq("  ripple uses them",                 RGB_MODES[3][2], true);
+  eq("  the rainbow does not",             RGB_MODES[4][2], false);
+  eq("  nor the gradient",                 RGB_MODES[5][2], false);
+  eq("  and Off is not a colour mode",     RGB_MODES[0][2], false);
+}
+
+console.log("\nAlternative B: decoding a record the way it is written");
+{
+  // ch3Reports is the writer; decodeCh3Record must be its exact inverse.
+  const trip = b => {
+    const w = ch3Reports(1, b, 0)[0];
+    return decodeCh3Record(Uint8Array.of(0xfa, ...w.subarray(1)));
+  };
+
+  const plain = trip({ type: "key", delay: 0, steps: [{ mods: 0, code: 0x04 }] });
+  eq("a plain key",            plain.type, "key");
+  eq("  one step",             plain.steps.length, 1);
+  eq("  the keycode",          plain.steps[0].code, 0x04);
+  eq("  no modifiers",         plain.steps[0].mods, 0);
+
+  // The thing this format does differently: a modifier is its own entry
+  // carrying a sentinel, and binds to the keycode that follows it.
+  const ctrlC = trip({ type: "key", delay: 0, steps: [{ mods: 0x01, code: 0x06 }] });
+  eq("ctrl+C is one step, not two", ctrlC.steps.length, 1);
+  eq("  with the modifier re-gathered", ctrlC.steps[0].mods, 0x01);
+  eq("  and the keycode",               ctrlC.steps[0].code, 0x06);
+
+  const two = trip({ type: "key", delay: 0,
+                     steps: [{ mods: 0x02, code: 0x04 }, { mods: 0, code: 0x05 }] });
+  eq("a two-step macro stays two steps", two.steps.length, 2);
+  eq("  shift binds to the first only", two.steps[0].mods, 0x02);
+  eq("  not to the second",             two.steps[1].mods, 0);
+  eq("  keycodes in order",             two.steps.map(x => x.code).join(","), "4,5");
+
+  const media = trip({ type: "media", media: 0x00e9 });
+  eq("media survives",      media.type, "media");
+  eq("  with its code",     media.media, 0x00e9);
+  const wide = trip({ type: "media", media: 0x0154 });
+  eq("  including a code above 0xFF", wide.media, 0x0154);
+
+  eq("an empty slot decodes to nothing",
+     decodeCh3Record(Uint8Array.of(0xfa, 1, 1, 0, 0, 0)), null);
+
+  // The real factory bytes from a 514c:8850, key 1 layer 1: count at byte 5,
+  // a (00 00 code) triple at byte 6. Byte 4 is 0x00 on some slots and 0x01
+  // on others with nothing else different, so it must not be read as count.
+  const factory = Uint8Array.of(0xfa, 0x01, 0x01, 0x01, 0x01, 0x01, 0, 0, 0x04);
+  const fd = decodeCh3Record(factory);
+  eq("factory key 1 is 'a'", fd.steps[0].code, 0x04);
+  eq("  byte 4 is not the count",
+     decodeCh3Record(Uint8Array.of(0xfa, 0x01, 0x01, 0x01, 0x00, 0x01, 0, 0, 0x04))
+       .steps[0].code, 0x04);
+}
+
+console.log("\nthe 4x4 pads only give up their records for a different address");
+{
+  const l = findLayout(16, 3);
+  eq("16 keys and 3 knobs is a known layout", !!l, true);
+  eq("  drawn 4 by 4",      `${l.cols}x${l.rows}`, "4x4");
+  eq("  read as 25 keys",   l.readAs.join(","), "25,0");
+  eq("  which is keys + 3*knobs", 16 + 3 * 3, 25);
+  // The same firmware quirk, already relied on for the 12-key/4-knob pad.
+  eq("the SikaiCase does the same", findLayout(12, 4).readAs.join(","), "15,3");
+  eq("  summing the same way", 12 + 3 * 4, 15 + 3 * 3);
+  // A 4x4 is wider than the standard format can address, which is why it is
+  // not quietly promoted to it on connect.
+  eq("16 keys does not fit the standard format",
+     16 <= DIALECT_CAPS[IMPLEMENTED_DIALECT].maxKeys, false);
+  eq("  but does fit Alternative B",
+     16 <= DIALECT_CAPS["ch57x-3"].maxKeys, true);
+  eq("  whose knobs start at 17", DIALECT_CAPS["ch57x-3"].knobBase, 17);
+  eq("  so its last slot is 25",  17 + 3 * 3 - 1, 25);
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
