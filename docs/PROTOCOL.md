@@ -699,11 +699,25 @@ reads like a palette index and is not — those are its own swatch list. Only th
 
 ### Modes
 
-There are six, `0`–`5`. `0` is off and `1` is the per-key colour above. `2`–`5`
-are built-in animations that paint over the stored colours. They are not named
-here because they are not named anywhere: the vendor UI says "LED Mode" six times
-and its binary has `LED_Mode_0` through `LED_Mode_5`. Nobody has catalogued what
-they do.
+Six, `0`–`5`. The vendor names none of them — its UI says "LED Mode" six times
+and its binary has `LED_Mode_0` through `LED_Mode_5` — so these were identified
+by watching a 514c:8850.
+
+| Mode | What it does | Uses the stored colours? |
+|---|---|---|
+| `0` | Off | — |
+| `1` | Steady per-key colour | yes |
+| `2` | Lights the key you press | yes |
+| `3` | Ripples outward from the key you press | yes |
+| `4` | Rainbow snake running through the keys | no |
+| `5` | Colour gradient shifting across the rows | no |
+
+The split matters more than the names. `2` and `3` are **reactive**: they light
+on a key press and use the per-key colours from the record, so the palette you
+set is what you see. `4` and `5` generate their own colours and ignore the
+record's — the colours are still stored and return when you select `1`, `2` or
+`3`, but they are not what is on the keys. Assuming every animated mode
+overrides the palette, which is the natural guess, is wrong for half of them.
 
 ### The knob triplets
 
@@ -757,7 +771,6 @@ The only honest verification is to look at the keypad.
 ### What is still unknown
 
 - Whether `0xFC` means anything to this pad. Not sent, and not worth guessing at.
-- What modes `2`–`5` actually look like.
 - Whether pads with 16 keys and fewer than 3 knobs use the same 19 triplets.
   The record length is fixed at 19 here regardless of how many knobs the pad
   reports, which is what the vendor sends.
@@ -769,10 +782,16 @@ The only honest verification is to look at the keypad.
 
 `skarard`'s PR #175 to `kriomant/ch57x-keyboard-tool` describes a 16-key variant
 with `NUM_KEY_SLOTS = 16`, a base-colour triplet in the header, and modes named
-`0=Off, 1=Static, 2=Reactive, 3=Ripple, 4=RainbowRows, 5=RainbowCols`. This pad
-takes 19 triplets with no base triplet and needs mode `01` for static colour. The
-mode numbering may well be right; the record shape, on this hardware, is not. The
-names above are not repeated as fact for that reason.
+`0=Off, 1=Static, 2=Reactive, 3=Ripple, 4=RainbowRows, 5=RainbowCols`.
+
+**Its mode list is right.** Each was since watched on a real 514c:8850 and they
+line up: `2` is reactive, `3` ripples, `4` and `5` are rainbows. Credit where it
+is due — that list was correct before anyone here had checked one.
+
+**Its record shape is not**, at least on this unit: this pad takes 19 triplets
+with no base-colour triplet in the header, and wants mode `01` for a static
+per-key colour. Either the variant it documents is genuinely different hardware,
+or the header was inferred rather than captured.
 
 That has a visible consequence. A colour change arriving **while a wave is still
 running** leaves the keys it has already passed holding the old colour and the

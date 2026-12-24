@@ -920,6 +920,16 @@ console.log("\nper-key RGB: the default a new profile starts from");
   eq("Off is still offered as a mode",     RGB_MODES.some(([c]) => c === 0), true);
   eq("  and six modes are known",          RGB_MODES.length, 6);
   eq("  numbered 0 to 5",                  RGB_MODES.map(([c]) => c).join(","), "0,1,2,3,4,5");
+  // All six watched on a 514c:8850. The third field is the one that matters:
+  // 2 and 3 are reactive and use the stored palette, 4 and 5 make their own.
+  // Assuming every animated mode overrides the palette is wrong for half.
+  eq("  every mode is named",              RGB_MODES.every(([, n]) => n && !/effect \d/.test(n)), true);
+  eq("  steady uses the colours",          RGB_MODES[1][2], true);
+  eq("  press-to-light uses them",         RGB_MODES[2][2], true);
+  eq("  ripple uses them",                 RGB_MODES[3][2], true);
+  eq("  the rainbow does not",             RGB_MODES[4][2], false);
+  eq("  nor the gradient",                 RGB_MODES[5][2], false);
+  eq("  and Off is not a colour mode",     RGB_MODES[0][2], false);
 }
 
 console.log("\nAlternative B: decoding a record the way it is written");

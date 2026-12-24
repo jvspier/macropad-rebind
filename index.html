@@ -742,18 +742,29 @@ const RGB_KEYS  = 16;   // triplets the record carries for keys
 const RGB_KNOBS = 3;
 const RGB_MODE_STEADY = 1;
 const RGB_DEFAULT = "#4a86ff";
-/* Modes 2-5 are built-in animations that ignore the per-key colours. The
-   vendor software does not name them either -- its own UI says "LED Mode"
-   six times and its binary has LED_Mode_0..LED_Mode_5 -- so neither do we,
-   rather than invent names for effects nobody has catalogued. */
+/* The vendor software names none of these -- its UI says "LED Mode" six
+   times and its binary has LED_Mode_0..LED_Mode_5 -- so 2 and 3 are named
+   from watching a real keypad. Both are reactive: they light on a key press
+   and they use the per-key colours set below rather than replacing them,
+   which is worth saying because the opposite is the natural assumption.
+
+   4 and 5 generate their own colours and ignore the ones set below, which
+   is the difference worth telling someone before they wonder why their
+   careful palette vanished. The third element is exactly that: whether the
+   per-key colours are what you will see.
+
+   All six were identified by watching a 514c:8850, and they corroborate the
+   mode numbering in PR #175 to ch57x-keyboard-tool, whose record layout is
+   wrong for this hardware but whose mode list turns out to be right.  */
 const RGB_MODES = [
-  [0, "Off"],
-  [1, "Per-key colour — steady"],
-  [2, "Built-in effect 2"],
-  [3, "Built-in effect 3"],
-  [4, "Built-in effect 4"],
-  [5, "Built-in effect 5"],
+  [0, "Off",                                 false],
+  [1, "Per-key colour — steady",             true ],
+  [2, "Light the key you press",             true ],
+  [3, "Ripple out from the key you press",   true ],
+  [4, "Rainbow snake through the keys",      false],
+  [5, "Colour gradient shifting across rows", false],
 ];
+const rgbModeUsesColours = m => RGB_MODES.find(([c]) => c === m)?.[2];
 
 /** "#rrggbb" (or "rrggbb") to the three bytes the record wants. */
 function rgbBytes(c) {
@@ -2733,10 +2744,7 @@ function renderRgb() {
     for (const [code, name] of RGB_MODES) mode.append(new Option(name, String(code)));
   }
   mode.value = String(rgb.mode);
-  // The colours are still worth showing and editing in an effect mode -- the
-  // pad keeps them, and switching back to steady brings them straight back --
-  // but it would be a lie to imply they are what you are about to see.
-  const steady = rgb.mode === RGB_MODE_STEADY;
+  const uses = rgbModeUsesColours(rgb.mode);
   $("ledColorField").classList.add("hidden");
 
   const n = Math.min(layout.keys, RGB_KEYS);
@@ -2779,8 +2787,12 @@ function renderRgb() {
     `and a layer written with mode Off stays dark.`;
   $("rgbHint").textContent =
     `Key ${rgbSel + 1} of ${n}. ` +
-    (steady ? "" : "This layer is set to a built-in effect, which paints its own " +
-                   "colours over these. ") +
+    (rgb.mode === 0 ? "This layer is set to Off, so nothing lights up until you " +
+                      "choose another mode. "
+     : uses === false ? "This effect makes its own colours and ignores the ones " +
+                        "below — they are still stored, and come back when you " +
+                        "switch to a per-key mode. "
+     : "") +
     (layout.knobs ? "The knobs have no colour of their own: this keypad accepts one " +
                     "and stores black." : "");
   const r = rgbRecord(layer, rgb);
